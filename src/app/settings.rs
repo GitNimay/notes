@@ -10,6 +10,7 @@ use gpui::{
 
 use super::{FALLBACK_FONT, NotesApp, SIZES, TITLEBAR_H, ease_out};
 use crate::theme;
+use crate::update::Status;
 
 /// A click that closed the menu via "click outside" and a button press that toggles it arrive
 /// together; this window tells them apart.
@@ -256,9 +257,11 @@ impl NotesApp {
             ))
             .child(
                 row()
+                    .child(label(concat!("Notes v", env!("CARGO_PKG_VERSION"))))
+                    .child(div().text_color(dim).child(self.update.label()))
                     .child(
                         div()
-                            .id("quit")
+                            .id("check-update")
                             .px(px(14.))
                             .h(px(30.))
                             .flex()
@@ -268,10 +271,36 @@ impl NotesApp {
                             .border_color(rgb(t.border))
                             .cursor_pointer()
                             .hover(move |d| d.bg(rgb(t.tint)))
-                            .child("Quit")
-                            .on_click(cx.listener(|this, _, _, cx| this.quit(cx))),
-                    )
-                    .child(label(concat!("Notes v", env!("CARGO_PKG_VERSION")))),
+                            .child(if matches!(self.update, Status::Ready(_)) {
+                                "Restart to update"
+                            } else {
+                                "Check for updates"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if matches!(this.update, Status::Ready(_)) {
+                                    this.restart_to_update(cx);
+                                } else {
+                                    this.check_updates(cx);
+                                }
+                            })),
+                    ),
+            )
+            .child(
+                row().child(
+                    div()
+                        .id("quit")
+                        .px(px(14.))
+                        .h(px(30.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(rgb(t.border))
+                        .cursor_pointer()
+                        .hover(move |d| d.bg(rgb(t.tint)))
+                        .child("Quit")
+                        .on_click(cx.listener(|this, _, _, cx| this.quit(cx))),
+                ),
             )
     }
 }

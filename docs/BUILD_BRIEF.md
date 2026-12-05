@@ -48,3 +48,11 @@ Read first: `docs/research-gpui.md` (verified GPUI API with file:line — trust 
 ## Git
 
 Private repo `origin` = github.com/GitNimay/notes, branch `main`. Commit + push after each milestone that **builds** (e.g. window+titlebar, editor, bold+lists, persistence, settings, polish). Clear messages. Never commit `target/`.
+
+## Distribution (round 3)
+
+- **Installer**: `installer/notes.iss` (Inno Setup 6, per-user by default, `PrivilegesRequiredOverridesAllowed=commandline`). `scripts/build-installer.ps1` builds release + `dist\Notes-Setup-<ver>.exe`. Uninstall keeps `%APPDATA%\Notes` unless the user opts to delete it.
+- **Single instance**: mutex `Local\NotesApp-GitNimay` (also the installer's `AppMutex`); a second launch focuses the first window. Release builds use `windows_subsystem = "windows"` (no console).
+- **CI** (`.github/workflows/ci.yml`): fmt, clippy `-D warnings`, test, release build on windows-latest, actions pinned by SHA. **Release** (`release.yml`): runs on a `v*` tag, builds installer + portable zip + `SHA256SUMS.txt`, publishes a GitHub Release. Cut one with `scripts/release.ps1 X.Y.Z`; never tag by hand from an agent session.
+- **Updater** (`src/update.rs`, `src/app/updates.rs`): deps `ureq` (native-tls, provider set explicitly) and `sha2` only; semver compare is hand-rolled. 5 s after launch and every 6 h it reads `releases/latest`, and if newer downloads `Notes-Setup-*.exe` + `SHA256SUMS.txt` to `%TEMP%\Notes-update`, verifies the hash, and shows a card ("Update ready", What's new, Restart to update / Later). Failures are silent (stderr only). Restart saves notes, releases the mutex, runs the installer with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CLOSEAPPLICATIONS`, and quits; the installer relaunches the app. Settings has "Check for updates" with a status. Debug builds skip checks unless `NOTES_UPDATE_TEST=1`; `NOTES_UPDATE_API` overrides the API URL for testing.
+- Tests: `update.rs` covers version compare, SHA256SUMS parsing and release-note cleanup.

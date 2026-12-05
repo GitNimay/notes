@@ -1,6 +1,7 @@
 //! Root view: titlebar, note dots, settings page, delete toast, collapse tween, autosave.
 
 mod settings;
+mod updates;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -16,6 +17,7 @@ use gpui::{
 use crate::editor::{Changed, Editor};
 use crate::store::{NoteData, Settings, Store, WinState};
 use crate::theme::{self, Theme};
+use crate::update;
 use crate::win;
 
 actions!(
@@ -128,6 +130,9 @@ pub struct NotesApp {
     toast: Option<Toast>,
     toast_count: usize,
     save: Option<Task<()>>,
+    update: update::Status,
+    /// "Later" was clicked: no card until the next launch.
+    update_later: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -189,7 +194,7 @@ impl NotesApp {
             }),
         ];
         window.focus(&editor.focus_handle(cx));
-        Self {
+        let mut app = Self {
             store,
             dir,
             editor,
@@ -207,8 +212,12 @@ impl NotesApp {
             toast: None,
             toast_count: 0,
             save: None,
+            update: update::Status::default(),
+            update_later: false,
             _subs: subs,
-        }
+        };
+        app.start_update_loop(cx);
+        app
     }
 
     fn record_bounds(&mut self, window: &Window) {
@@ -641,6 +650,7 @@ impl Render for NotesApp {
             .border_color(rgb(t.border))
             .child(self.titlebar(cx))
             .when(!self.body_hidden, |d| d.child(pane))
+            .children(self.update_card(cx))
             .children(self.toast(cx))
     }
 }

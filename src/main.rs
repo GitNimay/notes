@@ -7,6 +7,7 @@ mod doc;
 mod editor;
 mod store;
 mod theme;
+mod update;
 mod win;
 
 use gpui::{
