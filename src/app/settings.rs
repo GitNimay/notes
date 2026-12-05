@@ -46,7 +46,7 @@ impl NotesApp {
                 .font_family(name)
                 .text_size(px(15.))
                 .text_color(rgb(t.ink))
-                .hover(move |d| d.bg(rgb(t.tint)))
+                .hover(move |d| d.bg(rgb(t.faint)))
                 .child(name)
                 .when(name == current, |d| {
                     d.child(
@@ -70,7 +70,7 @@ impl NotesApp {
             .py(px(4.))
             .overflow_y_scroll()
             .rounded(px(8.))
-            .bg(rgb(t.bg))
+            .bg(rgb(t.tint))
             .border_1()
             .border_color(rgb(t.border))
             .shadow_md()

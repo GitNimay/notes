@@ -1,7 +1,8 @@
 //! Note themes (window colors) and text accent colors.
 
 /// (name, background, is_light)
-const THEMES: [(&str, u32, bool); 10] = [
+const THEMES: [(&str, u32, bool); 11] = [
+    ("OLED", 0x000000, false),
     ("Charcoal", 0x171717, false),
     ("Midnight", 0x151A23, false),
     ("Sienna", 0x2B1F1A, false),
@@ -13,6 +14,9 @@ const THEMES: [(&str, u32, bool); 10] = [
     ("Lavender", 0xE4DBF7, true),
     ("Peach", 0xFFDCBC, true),
 ];
+
+/// Charcoal, the default.
+pub const DEFAULT_THEME: usize = 1;
 
 const INK_DARK: u32 = 0xF2E8D8;
 const INK_LIGHT: u32 = 0x2A2622;
@@ -47,6 +51,18 @@ pub struct Theme {
 pub fn theme(index: usize) -> Theme {
     let (_, bg, is_light) = THEMES[index.min(THEME_COUNT - 1)];
     let ink = if is_light { INK_LIGHT } else { INK_DARK };
+    if bg == 0 {
+        // Pure black: derived blends would be too dark to see edges, hover and borders.
+        return Theme {
+            bg,
+            ink,
+            dim: 0x6E685F,
+            border: 0x1F1F1F,
+            tint: 0x161616,
+            faint: 0x3A3835,
+            is_light,
+        };
+    }
     Theme {
         bg,
         ink,
@@ -94,11 +110,19 @@ mod tests {
 
     #[test]
     fn text_colors_follow_theme_lightness() {
-        let (dark, light) = (theme(0), theme(3));
+        let (dark, light) = (theme(DEFAULT_THEME), theme(4));
         assert_eq!(text_color(&dark, 0), INK_DARK);
         assert_eq!(text_color(&light, 0), INK_LIGHT);
         assert_eq!(text_color(&dark, 1), 0xE3B865);
         assert_eq!(text_color(&light, 1), 0x8A5A00);
         assert_eq!(text_color(&dark, 99), INK_DARK);
+    }
+
+    #[test]
+    fn oled_is_black_and_default_is_charcoal() {
+        let t = theme(0);
+        assert_eq!((t.bg, t.is_light), (0, false));
+        assert!(t.border > t.bg && t.tint > t.bg && t.dim > t.border);
+        assert_eq!(THEMES[DEFAULT_THEME].0, "Charcoal");
     }
 }

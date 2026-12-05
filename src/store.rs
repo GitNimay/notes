@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Default window size (logical px); older files are raised to at least this.
 pub const DEFAULT_SIZE: (f32, f32) = (400., 420.);
 const FILE: &str = "notes.json";
@@ -38,7 +38,7 @@ impl Default for Settings {
             font: "Segoe UI".into(),
             font_size: 16,
             color: 0,
-            theme: 0,
+            theme: crate::theme::DEFAULT_THEME,
             auto_list: true,
             always_on_top: true,
         }
@@ -125,6 +125,10 @@ impl Store {
                 self.settings.font_size = Settings::default().font_size;
             }
         }
+        if self.version == 2 {
+            // OLED was inserted before Charcoal, shifting every theme index up by one.
+            self.settings.theme += 1;
+        }
         self.version = VERSION;
     }
 
@@ -210,10 +214,10 @@ mod tests {
         let w = s.window.unwrap();
         assert_eq!(
             (s.version, s.settings.font_size, s.settings.color),
-            (2, 16, 2)
+            (3, 16, 2)
         );
         assert_eq!((w.x, w.w, w.h, w.expanded_h), (5., 400., 420., 420.));
-        assert_eq!(s.settings.theme, 0);
+        assert_eq!(s.settings.theme, crate::theme::DEFAULT_THEME);
 
         let custom = v1.replace("14", "18").replace(
             "\"h\": 300, \"collapsed\": false",
@@ -224,6 +228,18 @@ mod tests {
         let w = s.window.unwrap();
         assert_eq!(s.settings.font_size, 18, "custom size is kept");
         assert_eq!((w.h, w.expanded_h), (40., 420.), "collapsed height is kept");
+    }
+
+    #[test]
+    fn v2_theme_index_shifts_past_oled() {
+        let dir = temp("v2");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(FILE),
+            r#"{"version": 2, "notes": [{"text": "x"}], "settings": {"theme": 0}}"#,
+        )
+        .unwrap();
+        assert_eq!(Store::load(&dir).settings.theme, crate::theme::DEFAULT_THEME);
     }
 
     #[test]

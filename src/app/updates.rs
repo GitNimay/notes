@@ -107,7 +107,7 @@ impl NotesApp {
             .flex_col()
             .gap(px(8.))
             .rounded(px(8.))
-            .bg(rgb(t.bg))
+            .bg(rgb(t.tint))
             .border_1()
             .border_color(rgb(t.border))
             .shadow_md()
@@ -149,7 +149,7 @@ impl NotesApp {
                     .child(
                         button("update-later", "Later")
                             .text_color(rgb(t.dim))
-                            .hover(move |d| d.bg(rgb(t.tint)))
+                            .hover(move |d| d.bg(rgb(t.faint)))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.update_later = true;
                                 cx.notify();
