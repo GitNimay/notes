@@ -8,7 +8,7 @@ $tag = "v$Version"
 if (git status --porcelain) { throw 'working tree not clean' }
 if ((git rev-parse --abbrev-ref HEAD) -ne 'main') { throw 'not on main' }
 if (git rev-parse -q --verify "refs/tags/$tag") { throw "$tag already exists" }
-git pull --rebase
+git pull --rebase -q
 if ($LASTEXITCODE) { throw 'git pull failed' }
 
 $path = Join-Path (Get-Location) 'Cargo.toml'
@@ -22,6 +22,6 @@ git add Cargo.toml Cargo.lock
 git commit -m "Release $tag"
 if ($LASTEXITCODE) { throw 'commit failed' }
 git tag -a $tag -m "Notes $tag"
-git push origin HEAD $tag
+git push -q origin HEAD $tag   # -q: PS 5.1 treats git's stderr progress as an error
 if ($LASTEXITCODE) { throw 'push failed' }
 Write-Host "Pushed $tag. Watch: gh run watch"
