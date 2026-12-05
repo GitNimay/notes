@@ -89,6 +89,7 @@ impl AssetSource for Assets {
             "icons/minus.svg" => include_bytes!("../assets/icons/minus.svg"),
             "icons/chevron.svg" => include_bytes!("../assets/icons/chevron.svg"),
             "icons/check.svg" => include_bytes!("../assets/icons/check.svg"),
+            "icons/check-bold.svg" => include_bytes!("../assets/icons/check-bold.svg"),
             "icons/trash.svg" => include_bytes!("../assets/icons/trash.svg"),
             "icons/settings.svg" => include_bytes!("../assets/icons/settings.svg"),
             _ => return Ok(None),
@@ -136,7 +137,7 @@ pub struct NotesApp {
     _subs: Vec<Subscription>,
 }
 
-fn ease_out(t: f32) -> f32 {
+pub(crate) fn ease_out(t: f32) -> f32 {
     1. - (1. - t).powi(3)
 }
 
@@ -164,7 +165,8 @@ impl NotesApp {
 
         let note = store.notes[store.active].clone();
         let auto_list = store.settings.auto_list;
-        let editor = cx.new(|cx| Editor::new(&note, auto_list, cx));
+        let bg = rgb(theme::theme(store.settings.theme).bg).into();
+        let editor = cx.new(|cx| Editor::new(&note, auto_list, bg, cx));
         let ws = store.window;
         let collapsed = ws.is_some_and(|w| w.collapsed);
         let expanded_h = ws.map_or(crate::store::DEFAULT_SIZE.1, |w| w.expanded_h);
@@ -371,7 +373,8 @@ impl NotesApp {
         f(&mut self.store.settings);
         let s = &self.store.settings;
         let auto_list = s.auto_list;
-        self.editor.update(cx, |e, _| e.set_auto_list(auto_list));
+        let bg = rgb(self.theme().bg).into();
+        self.editor.update(cx, |e, _| e.configure(auto_list, bg));
         win::set_topmost(window, s.always_on_top);
         self.schedule_save(cx);
         cx.notify();

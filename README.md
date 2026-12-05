@@ -8,7 +8,8 @@ A tiny, always-on-top note window for Windows 11. Jot something down, keep it in
 - Double-click the titlebar to collapse it to a thin strip, and again to expand
 - Several notes, shown as dots in the titlebar
 - Bold text (Ctrl+B) and auto-continuing lists (`- ` and `1. `)
-- Ten note colors, including light and sticky-note colors, and a choice of text colors
+- To-do checkboxes: select your list and press Ctrl+T; tick items off with a click or Ctrl+Enter
+- Eleven note colors (including a true-black OLED theme), including light and sticky-note colors, and a choice of text colors
 - Twelve fonts (Inter and JetBrains Mono are built in) and adjustable font size
 - Notes are saved automatically and restored with the window position and size
 - Updates itself: a small "Update ready" card appears when a new version is available
@@ -37,6 +38,9 @@ To uninstall, use Windows Settings > Apps. Your notes are kept unless you choose
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous note |
 | Ctrl+, | Settings |
 | Esc | Close settings or font list |
+| Enter / Shift+Enter | New line (continues `-`, `1.` and `[ ]` lists) |
+| Ctrl+T | Turn the selected lines (or the current line) into to-do checkboxes; again to turn them back into a `-` list |
+| Ctrl+Enter | Tick / untick the checkbox lines in the selection; clicking a box does the same |
 | Ctrl+B | Bold |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V | Select all, copy, cut, paste |

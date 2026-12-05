@@ -2,18 +2,20 @@
 //! Pattern from gpui's `examples/input.rs`, extended for wrapped multi-line text and bold runs.
 
 use std::ops::Range;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
+    App, BorderStyle, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font,
-    FontWeight, GlobalElementId, Hsla, InspectorElementId, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollWheelEvent,
-    SharedString, Style, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+    FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, KeyBinding,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
+    ScrollWheelEvent, SharedString, Style, Task, TextAlign, TextRun, TransformationMatrix,
+    UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px,
+    quad, relative, size,
 };
 
-use crate::doc::{self, Doc, ListEnter};
+use crate::app::ease_out;
+use crate::doc::{self, Doc, ListEnter, MARKER_LEN};
 use crate::store::NoteData;
 
 actions!(
@@ -47,11 +49,17 @@ actions!(
         Undo,
         Redo,
         ToggleBold,
+        ConvertCheckboxes,
+        ToggleDone,
     ]
 );
 
 const CONTEXT: &str = "Editor";
 const CARET_BLINK: Duration = Duration::from_millis(500);
+const CHECK_MS: f32 = 180.;
+const UNCHECK_MS: f32 = 120.;
+/// Struck-through and ticked text fades to this fraction of full opacity.
+const DONE_ALPHA: f32 = 0.5;
 /// Extra highlight width after a selected line break.
 const NEWLINE_PAD: Pixels = px(4.);
 
@@ -83,11 +91,96 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-x", Cut, ctx),
         KeyBinding::new("secondary-v", Paste, ctx),
         KeyBinding::new("enter", Enter, ctx),
+        KeyBinding::new("shift-enter", Enter, ctx),
+        KeyBinding::new("secondary-t", ConvertCheckboxes, ctx),
+        KeyBinding::new("secondary-enter", ToggleDone, ctx),
         KeyBinding::new("secondary-z", Undo, ctx),
         KeyBinding::new("secondary-y", Redo, ctx),
         KeyBinding::new("secondary-shift-z", Redo, ctx),
         KeyBinding::new("secondary-b", ToggleBold, ctx),
     ]);
+}
+
+/// A running tick/untick animation, keyed by the marker's byte offset.
+struct Anim {
+    marker: usize,
+    start: Instant,
+    checked: bool,
+}
+
+/// Visual state of one checkbox; every field but `scale` runs 0 (open) to 1 (done).
+#[derive(Clone, Copy)]
+struct Look {
+    scale: f32,
+    fill: f32,
+    check: f32,
+    strike: f32,
+    dim: f32,
+}
+
+impl Look {
+    const OPEN: Self = Self {
+        scale: 1.,
+        fill: 0.,
+        check: 0.,
+        strike: 0.,
+        dim: 0.,
+    };
+    const DONE: Self = Self {
+        scale: 1.,
+        fill: 1.,
+        check: 1.,
+        strike: 1.,
+        dim: 1.,
+    };
+
+    fn of(done: bool) -> Self {
+        if done { Self::DONE } else { Self::OPEN }
+    }
+
+    /// The look `ms` into an animation, or `None` once it has finished.
+    fn at(checked: bool, ms: f32) -> Option<Self> {
+        let total = if checked { CHECK_MS } else { UNCHECK_MS };
+        if ms >= total {
+            return None;
+        }
+        // Eased progress of a phase that starts `from` ms in and lasts `len` ms.
+        let phase = |from: f32, len: f32| ease_out(((ms - from) / len).clamp(0., 1.));
+        Some(if checked {
+            let p = ms / total;
+            // 0.85 -> 1.06 -> 1.0: a small overshoot, no spring.
+            let scale = if p < 0.6 {
+                0.85 + 0.21 * ease_out(p / 0.6)
+            } else {
+                1.06 - 0.06 * ease_out((p - 0.6) / 0.4)
+            };
+            Self {
+                scale,
+                fill: phase(0., 140.),
+                check: phase(40., 140.),
+                strike: phase(0., 160.),
+                dim: phase(0., total),
+            }
+        } else {
+            let r = 1. - phase(0., total);
+            Self {
+                scale: 1.,
+                fill: r,
+                check: r,
+                strike: r,
+                dim: r,
+            }
+        })
+    }
+}
+
+impl Anim {
+    fn look(&self, now: Instant) -> Option<Look> {
+        Look::at(
+            self.checked,
+            now.duration_since(self.start).as_secs_f32() * 1000.,
+        )
+    }
 }
 
 /// Emitted whenever the text or its bold ranges change.
@@ -137,6 +230,45 @@ impl Layout {
             start += line.len() + 1;
         }
         start.saturating_sub(1)
+    }
+
+    /// Per visual row, the start (content coordinates) and width of the part of `item` on it.
+    fn row_spans(&self, item: &Range<usize>) -> Vec<(Point<Pixels>, Pixels)> {
+        let (mut y0, mut start) = (px(0.), 0);
+        for line in &self.lines {
+            let end = start + line.len();
+            if (start..=end).contains(&item.start) {
+                let (a, b) = (item.start - start, item.end - start);
+                let layout = &line.unwrapped_layout;
+                // Wrap boundaries are the byte index of each continuation row's first glyph.
+                let cuts = std::iter::once(0)
+                    .chain(
+                        line.wrap_boundaries()
+                            .iter()
+                            .map(|w| layout.runs[w.run_ix].glyphs[w.glyph_ix].index),
+                    )
+                    .chain([line.len()])
+                    .collect::<Vec<_>>();
+                return cuts
+                    .windows(2)
+                    .enumerate()
+                    .filter_map(|(row, w)| {
+                        let (s, e) = (a.max(w[0]), b.min(w[1]));
+                        (s < e).then(|| {
+                            let x = layout.x_for_index(s);
+                            let at = point(
+                                x - layout.x_for_index(w[0]),
+                                y0 + self.line_height * row as f32,
+                            );
+                            (at, layout.x_for_index(e) - x)
+                        })
+                    })
+                    .collect();
+            }
+            y0 += line.size(self.line_height).height;
+            start = end + 1;
+        }
+        Vec::new()
     }
 
     /// Highlight rectangles for `sel`, in content coordinates.
@@ -196,6 +328,10 @@ pub struct Editor {
     goal_x: Option<Pixels>,
     caret_on: bool,
     blink: Option<Task<()>>,
+    /// Note background; the tick mark is drawn in it.
+    bg: Hsla,
+    /// Running checkbox animations. Cleared by any edit, since offsets may shift.
+    anims: Vec<Anim>,
 }
 
 impl EventEmitter<Changed> for Editor {}
@@ -207,7 +343,7 @@ impl Focusable for Editor {
 }
 
 impl Editor {
-    pub fn new(note: &NoteData, auto_list: bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(note: &NoteData, auto_list: bool, bg: Hsla, cx: &mut Context<Self>) -> Self {
         let mut editor = Self {
             focus: cx.focus_handle(),
             doc: Doc::default(),
@@ -223,6 +359,8 @@ impl Editor {
             goal_x: None,
             caret_on: true,
             blink: None,
+            bg,
+            anims: Vec::new(),
         };
         editor.load(note, cx);
         editor
@@ -235,6 +373,7 @@ impl Editor {
         self.sel = end..end;
         self.reversed = false;
         self.marked = None;
+        self.anims.clear();
         self.scroll = px(0.);
         self.touched(cx);
     }
@@ -246,8 +385,9 @@ impl Editor {
         }
     }
 
-    pub fn set_auto_list(&mut self, on: bool) {
-        self.auto_list = on;
+    pub fn configure(&mut self, auto_list: bool, bg: Hsla) {
+        self.auto_list = auto_list;
+        self.bg = bg;
     }
 
     fn cursor(&self) -> usize {
@@ -331,6 +471,7 @@ impl Editor {
         self.sel = caret..caret;
         self.reversed = false;
         self.marked = None;
+        self.anims.clear();
         self.typing_bold = self.doc.bold_before(caret);
         self.goal_x = None;
         self.reveal = true;
@@ -341,6 +482,7 @@ impl Editor {
 
     fn restore(&mut self, sel: Option<Range<usize>>, cx: &mut Context<Self>) {
         let Some(sel) = sel else { return };
+        self.anims.clear();
         self.sel = self.clamp(sel.start)..self.clamp(sel.end);
         self.reversed = false;
         self.marked = None;
@@ -370,6 +512,7 @@ impl Editor {
         } else {
             l.index_at(point(x, y))
         };
+        let target = self.skip_marker(target, true);
         if select {
             self.select_to(target, cx);
         } else {
@@ -384,9 +527,24 @@ impl Editor {
         if end { line.end } else { line.start }
     }
 
+    /// Move a caret that would rest inside a checkbox marker (invisible text) to its edge.
+    fn skip_marker(&self, i: usize, forward: bool) -> usize {
+        doc::checkboxes(&self.doc.text)
+            .iter()
+            .find(|c| c.marker < i && i < c.marker + MARKER_LEN)
+            .map_or(i, |c| {
+                if forward {
+                    c.marker + MARKER_LEN
+                } else {
+                    c.marker
+                }
+            })
+    }
+
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
         if self.sel.is_empty() {
-            self.move_to(doc::prev_char(&self.doc.text, self.cursor()), cx);
+            let i = doc::prev_char(&self.doc.text, self.cursor());
+            self.move_to(self.skip_marker(i, false), cx);
         } else {
             self.move_to(self.sel.start, cx);
         }
@@ -394,7 +552,8 @@ impl Editor {
 
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
         if self.sel.is_empty() {
-            self.move_to(doc::next_char(&self.doc.text, self.cursor()), cx);
+            let i = doc::next_char(&self.doc.text, self.cursor());
+            self.move_to(self.skip_marker(i, true), cx);
         } else {
             self.move_to(self.sel.end, cx);
         }
@@ -417,11 +576,13 @@ impl Editor {
     }
 
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(doc::prev_char(&self.doc.text, self.cursor()), cx);
+        let i = doc::prev_char(&self.doc.text, self.cursor());
+        self.select_to(self.skip_marker(i, false), cx);
     }
 
     fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(doc::next_char(&self.doc.text, self.cursor()), cx);
+        let i = doc::next_char(&self.doc.text, self.cursor());
+        self.select_to(self.skip_marker(i, true), cx);
     }
 
     fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
@@ -476,6 +637,15 @@ impl Editor {
     }
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        // Right after a checkbox marker: remove the whole marker, not one invisible byte.
+        let c = self.cursor();
+        if self.sel.is_empty()
+            && doc::checkboxes(&self.doc.text)
+                .iter()
+                .any(|b| b.marker + MARKER_LEN == c)
+        {
+            return self.edit(c - MARKER_LEN..c, "", false, false, cx);
+        }
         self.delete_to(doc::prev_char(&self.doc.text, self.cursor()), cx);
     }
 
@@ -544,8 +714,59 @@ impl Editor {
         }
     }
 
+    fn convert_checkboxes(
+        &mut self,
+        _: &ConvertCheckboxes,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sel = self.doc.convert_checkboxes(self.sel.clone());
+        self.restore(sel, cx);
+    }
+
+    fn toggle_done(&mut self, _: &ToggleDone, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_boxes(self.sel.clone(), cx);
+    }
+
+    /// Tick or untick the boxes on the lines touched by `at`, and start their animations.
+    fn toggle_boxes(&mut self, at: Range<usize>, cx: &mut Context<Self>) {
+        let changed = self.doc.toggle_done(at, self.sel.clone());
+        let now = Instant::now();
+        for (marker, checked) in changed {
+            self.anims.retain(|a| a.marker != marker);
+            self.anims.push(Anim {
+                marker,
+                start: now,
+                checked,
+            });
+        }
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    /// The checkbox whose marker (plus a few px) is under window point `p`.
+    fn box_at(&self, p: Point<Pixels>) -> Option<usize> {
+        let l = self.layout.as_ref()?;
+        let c = point(p.x - l.bounds.left(), p.y - l.bounds.top() + l.scroll);
+        doc::checkboxes(&self.doc.text)
+            .into_iter()
+            .find(|b| {
+                let (a, e) = (l.pos(b.marker), l.pos(b.marker + MARKER_LEN));
+                let right = if e.y == a.y { e.x } else { a.x + l.line_height };
+                c.y >= a.y
+                    && c.y < a.y + l.line_height
+                    && c.x >= a.x - px(3.)
+                    && c.x <= right + px(3.)
+            })
+            .map(|b| b.marker)
+    }
+
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus);
+        if let Some(marker) = self.box_at(e.position) {
+            // A click on a box only toggles it: no caret move, no selection.
+            return self.toggle_boxes(marker..marker, cx);
+        }
         self.selecting = true;
         let i = self.index_for_point(e.position);
         match e.click_count {
@@ -612,11 +833,18 @@ impl Editor {
         self.offset_from_utf16(r.start)..self.offset_from_utf16(r.end)
     }
 
-    /// Runs covering the whole text: bold spans plus the IME composition underline.
-    fn runs(&self, font: &Font, color: Hsla) -> Vec<TextRun> {
+    /// Runs covering the whole text: bold spans, the IME composition underline and per-range
+    /// colors (`tinted`, ascending: hidden checkbox markers and dimmed done items).
+    fn runs(&self, font: &Font, color: Hsla, tinted: &[(Range<usize>, Hsla)]) -> Vec<TextRun> {
         let text_len = self.doc.text.len();
         let mut cuts = vec![0, text_len];
-        for r in self.doc.bold.iter().chain(&self.marked) {
+        for r in self
+            .doc
+            .bold
+            .iter()
+            .chain(&self.marked)
+            .chain(tinted.iter().map(|t| &t.0))
+        {
             cuts.extend([r.start, r.end]);
         }
         cuts.sort_unstable();
@@ -632,6 +860,11 @@ impl Editor {
                     .marked
                     .as_ref()
                     .is_some_and(|m| m.start <= span.start && m.end >= span.end);
+                let i = tinted.partition_point(|(r, _)| r.end <= span.start);
+                let color = tinted
+                    .get(i)
+                    .filter(|(r, _)| r.start <= span.start)
+                    .map_or(color, |t| t.1);
                 TextRun {
                     len: span.len(),
                     font: if self.doc.is_bold(&span) {
@@ -787,6 +1020,8 @@ impl Render for Editor {
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::toggle_bold))
+            .on_action(cx.listener(Self::convert_checkboxes))
+            .on_action(cx.listener(Self::toggle_done))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -809,6 +1044,18 @@ struct Frame {
     selection: Vec<Bounds<Pixels>>,
     caret: Option<Bounds<Pixels>>,
     color: Hsla,
+    bg: Hsla,
+    boxes: Vec<BoxPaint>,
+    /// Strikethrough rectangles, already scaled by their animation progress.
+    strikes: Vec<Bounds<Pixels>>,
+    animating: bool,
+}
+
+struct BoxPaint {
+    /// Content coordinates.
+    bounds: Bounds<Pixels>,
+    look: Look,
+    hit: Hitbox,
 }
 
 impl IntoElement for EditorElement {
@@ -858,6 +1105,36 @@ impl Element for EditorElement {
         let line_height = window.line_height();
         let font_size = style.font_size.to_pixels(window.rem_size());
         let empty = editor.doc.text.is_empty();
+        let now = Instant::now();
+        let cbs = doc::checkboxes(&editor.doc.text);
+        let looks: Vec<Look> = cbs
+            .iter()
+            .map(|c| {
+                editor
+                    .anims
+                    .iter()
+                    .find(|a| a.marker == c.marker)
+                    .and_then(|a| a.look(now))
+                    .unwrap_or(Look::of(c.done))
+            })
+            .collect();
+        // Marker text is hidden (the box is painted instead); done items fade.
+        let hidden = style.color.opacity(0.);
+        let tinted: Vec<(Range<usize>, Hsla)> = cbs
+            .iter()
+            .zip(&looks)
+            .flat_map(|(c, l)| {
+                [
+                    (c.marker..c.marker + MARKER_LEN, hidden),
+                    (
+                        c.item.clone(),
+                        style.color.opacity(1. - (1. - DONE_ALPHA) * l.dim),
+                    ),
+                ]
+            })
+            .filter(|(r, _)| !r.is_empty())
+            .collect();
+        let animating = editor.anims.iter().any(|a| a.look(now).is_some());
         let (text, runs) = if empty {
             let text = SharedString::from("Write something…");
             let dim = TextRun {
@@ -871,7 +1148,7 @@ impl Element for EditorElement {
             (text, vec![dim])
         } else {
             let text = SharedString::from(editor.doc.text.clone());
-            (text, editor.runs(&style.font(), style.color))
+            (text, editor.runs(&style.font(), style.color, &tinted))
         };
         // ponytail: re-shapes every frame; cache by (text, runs, width) if notes get large.
         let lines = window
@@ -912,17 +1189,52 @@ impl Element for EditorElement {
         };
         let caret = (sel.is_empty() && editor.caret_on)
             .then(|| Bounds::new(caret_pos, size(px(1.5), line_height)));
+        let origin = point(bounds.left(), bounds.top() - scroll);
+        let (mut boxes, mut strikes) = (Vec::new(), Vec::new());
+        for (c, &look) in cbs.iter().zip(&looks) {
+            let p = layout.pos(c.marker);
+            let end = layout.pos(c.marker + MARKER_LEN);
+            // Never wider than the (hidden) marker, so the box cannot overlap the item text.
+            let room = if end.y == p.y { end.x - p.x } else { font_size };
+            let side = (font_size * 0.9).min(room - px(3.)).max(px(8.));
+            let area = Bounds::new(
+                origin + point(p.x - px(3.), p.y),
+                size(room.max(side) + px(6.), line_height),
+            );
+            boxes.push(BoxPaint {
+                bounds: Bounds::new(
+                    point(p.x, p.y + (line_height - side) / 2.),
+                    size(side, side),
+                ),
+                look,
+                hit: window.insert_hitbox(area, HitboxBehavior::Normal),
+            });
+            if look.strike > 0. {
+                for (at, width) in layout.row_spans(&c.item) {
+                    strikes.push(Bounds::new(
+                        point(at.x, at.y + line_height / 2. + px(1.)),
+                        size(width * look.strike, px(1.5)),
+                    ));
+                }
+            }
+        }
         let frame = Frame {
             lines: layout.lines,
             scroll,
             selection,
             caret,
             color: style.color,
+            bg: editor.bg,
+            boxes,
+            strikes,
+            animating,
         };
-        if scroll != editor.scroll || reveal {
+        let finished = editor.anims.iter().any(|a| a.look(now).is_none());
+        if scroll != editor.scroll || reveal || finished {
             self.editor.update(cx, |e, _| {
                 e.scroll = scroll;
                 e.reveal = false;
+                e.anims.retain(|a| a.look(now).is_some());
             });
         }
         frame
@@ -963,12 +1275,51 @@ impl Element for EditorElement {
                 );
                 y += line.size(line_height).height;
             }
+            for r in &frame.strikes {
+                let r = Bounds::new(origin + r.origin, r.size);
+                window.paint_quad(fill(r, frame.color.opacity(DONE_ALPHA)));
+            }
+            for b in &frame.boxes {
+                window.set_cursor_style(CursorStyle::PointingHand, &b.hit);
+                let (look, rect) = (b.look, Bounds::new(origin + b.bounds.origin, b.bounds.size));
+                let scaled = Bounds::centered_at(rect.center(), rect.size.map(|v| v * look.scale));
+                // The border blends into the fill as it comes in.
+                let edge = frame.color.opacity(0.55 + 0.45 * look.fill);
+                window.paint_quad(quad(
+                    scaled,
+                    px(4.),
+                    frame.color.opacity(look.fill),
+                    px(1.5),
+                    edge,
+                    BorderStyle::Solid,
+                ));
+                if look.check > 0. {
+                    let glyph = Bounds::centered_at(scaled.center(), rect.size.map(|v| v * 0.72));
+                    // Reveal left to right by clipping.
+                    let reveal = Bounds::new(
+                        glyph.origin,
+                        size(glyph.size.width * look.check, glyph.size.height),
+                    );
+                    window.with_content_mask(Some(ContentMask { bounds: reveal }), |window| {
+                        let _ = window.paint_svg(
+                            glyph,
+                            "icons/check-bold.svg".into(),
+                            TransformationMatrix::unit(),
+                            frame.bg,
+                            cx,
+                        );
+                    });
+                }
+            }
             if focus.is_focused(window)
                 && let Some(c) = frame.caret
             {
                 window.paint_quad(fill(Bounds::new(origin + c.origin, c.size), frame.color));
             }
         });
+        if frame.animating {
+            window.request_animation_frame();
+        }
         let lines = std::mem::take(&mut frame.lines);
         let scroll = frame.scroll;
         self.editor.update(cx, |e, _| {

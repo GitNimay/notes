@@ -239,7 +239,10 @@ mod tests {
             r#"{"version": 2, "notes": [{"text": "x"}], "settings": {"theme": 0}}"#,
         )
         .unwrap();
-        assert_eq!(Store::load(&dir).settings.theme, crate::theme::DEFAULT_THEME);
+        assert_eq!(
+            Store::load(&dir).settings.theme,
+            crate::theme::DEFAULT_THEME
+        );
     }
 
     #[test]
