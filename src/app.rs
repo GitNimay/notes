@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AssetSource, Context, Entity, FocusHandle,
-    Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Render, Result, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, WindowControlArea, actions, div, prelude::*, px, rgb, size, svg,
+    Animation, AnimationExt, AnyElement, App, AssetSource, Context, Entity, FocusHandle, Focusable,
+    FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    Render, Result, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, WindowControlArea, actions, div, prelude::*, px, rgb, size, svg,
 };
 
 use crate::editor::{Changed, Editor};
@@ -49,7 +49,13 @@ const TOAST_TIME: Duration = Duration::from_secs(5);
 const COLLAPSE_TIME: f32 = 0.16;
 
 const PALETTE: [u32; 6] = [0xF2E8D8, 0xE3B865, 0xA8C79A, 0x8FB8DE, 0xE09A9A, 0xB9A6E0];
-const FONTS: [&str; 5] = ["Segoe UI", "Candara", "Georgia", "Cascadia Mono", "Consolas"];
+const FONTS: [&str; 5] = [
+    "Segoe UI",
+    "Candara",
+    "Georgia",
+    "Cascadia Mono",
+    "Consolas",
+];
 const FALLBACK_FONT: &str = "Segoe UI";
 const SIZES: std::ops::RangeInclusive<u32> = 11..=22;
 
@@ -278,7 +284,9 @@ impl NotesApp {
     }
 
     fn undo_delete(&mut self, _: &UndoDelete, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(toast) = self.toast.take() else { return };
+        let Some(toast) = self.toast.take() else {
+            return;
+        };
         self.sync(cx);
         if toast.was_last {
             self.store.notes.clear();
@@ -347,7 +355,11 @@ impl NotesApp {
             loop {
                 let t = (start.elapsed().as_secs_f32() / COLLAPSE_TIME).min(1.);
                 let h = from + (to - from) * ease_out(t);
-                if cx.update(|window, _| window.resize(size(w, px(h)))).is_err() || t >= 1. {
+                if cx
+                    .update(|window, _| window.resize(size(w, px(h))))
+                    .is_err()
+                    || t >= 1.
+                {
                     break;
                 }
                 cx.background_executor()
@@ -392,10 +404,8 @@ impl NotesApp {
         let active = self.store.active;
         let accent = self.accent();
         let dim: Hsla = rgb(DIM).into();
-        let hover_only = |el: Stateful<gpui::Div>| {
-            el.opacity(0.)
-                .group_hover("titlebar", |s| s.opacity(1.))
-        };
+        let hover_only =
+            |el: Stateful<gpui::Div>| el.opacity(0.).group_hover("titlebar", |s| s.opacity(1.));
 
         let dots = if notes <= MAX_DOTS {
             div()
@@ -437,7 +447,9 @@ impl NotesApp {
             .flex()
             .items_center()
             .bg(rgb(TITLEBAR))
-            .when(!self.body_hidden, |d| d.border_b_1().border_color(rgb(BORDER)))
+            .when(!self.body_hidden, |d| {
+                d.border_b_1().border_color(rgb(BORDER))
+            })
             .child(
                 div()
                     .flex_1()
@@ -459,12 +471,18 @@ impl NotesApp {
                     .flex()
                     .items_center()
                     .pr(px(4.))
-                    .child(hover_only(Self::icon_button("trash", "icons/trash.svg", dim)).on_click(
-                        cx.listener(|this, _, window, cx| this.delete_note(&DeleteNote, window, cx)),
-                    ))
-                    .child(hover_only(Self::icon_button("plus", "icons/plus.svg", dim)).on_click(
-                        cx.listener(|this, _, window, cx| this.new_note(&NewNote, window, cx)),
-                    ))
+                    .child(
+                        hover_only(Self::icon_button("trash", "icons/trash.svg", dim)).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.delete_note(&DeleteNote, window, cx)
+                            }),
+                        ),
+                    )
+                    .child(
+                        hover_only(Self::icon_button("plus", "icons/plus.svg", dim)).on_click(
+                            cx.listener(|this, _, window, cx| this.new_note(&NewNote, window, cx)),
+                        ),
+                    )
                     .child(dots)
                     .child(
                         Self::icon_button(
@@ -514,31 +532,36 @@ impl NotesApp {
         };
         let step_button = |id: &'static str, icon: &'static str| Self::icon_button(id, icon, dim);
 
-        let fonts = div().flex().flex_wrap().gap(px(2.)).children(
-            self.fonts.iter().enumerate().map(|(i, name)| {
-                let name = *name;
-                div()
-                    .id(("font", i))
-                    .px(px(6.))
-                    .h(px(22.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .font_family(name)
-                    .text_size(px(12.))
-                    .text_color(if name == s.font { accent } else { dim })
-                    .when(name == s.font, |d| d.bg(rgb(HOVER)))
-                    .hover(|d| d.bg(rgb(HOVER)))
-                    .child(name)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.change_settings(window, cx, |s| s.font = name.into());
-                    }))
-            }),
-        );
+        let fonts =
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(2.))
+                .children(self.fonts.iter().enumerate().map(|(i, name)| {
+                    let name = *name;
+                    div()
+                        .id(("font", i))
+                        .px(px(6.))
+                        .h(px(22.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .font_family(name)
+                        .text_size(px(12.))
+                        .text_color(if name == s.font { accent } else { dim })
+                        .when(name == s.font, |d| d.bg(rgb(HOVER)))
+                        .hover(|d| d.bg(rgb(HOVER)))
+                        .child(name)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.change_settings(window, cx, |s| s.font = name.into());
+                        }))
+                }));
 
-        let swatches = div().flex().gap(px(8.)).children(PALETTE.iter().enumerate().map(
-            |(i, c)| {
+        let swatches = div()
+            .flex()
+            .gap(px(8.))
+            .children(PALETTE.iter().enumerate().map(|(i, c)| {
                 div()
                     .id(("swatch", i))
                     .size(px(20.))
@@ -549,16 +572,21 @@ impl NotesApp {
                     .cursor_pointer()
                     .bg(rgb(*c))
                     .when(i == s.color, |d| {
-                        d.child(svg().path("icons/check.svg").size(px(12.)).text_color(rgb(BG)))
+                        d.child(
+                            svg()
+                                .path("icons/check.svg")
+                                .size(px(12.))
+                                .text_color(rgb(BG)),
+                        )
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.change_settings(window, cx, |s| s.color = i);
                     }))
-            },
-        ));
+            }));
 
         div()
             .id("settings")
+            .track_focus(&self.focus)
             .flex_1()
             .min_h_0()
             .w_full()
@@ -571,55 +599,65 @@ impl NotesApp {
             .font_family(FALLBACK_FONT)
             .text_size(px(12.))
             .text_color(rgb(0xF2E8D8))
-            .child(div().flex().flex_col().gap(px(4.)).child(label("Font")).child(fonts))
             .child(
-                row()
-                    .child(label("Font size"))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .child(step_button("smaller", "icons/minus.svg").on_click(
-                                cx.listener(|this, _, window, cx| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(label("Font"))
+                    .child(fonts),
+            )
+            .child(
+                row().child(label("Font size")).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(
+                            step_button("smaller", "icons/minus.svg").on_click(cx.listener(
+                                |this, _, window, cx| {
                                     this.change_settings(window, cx, |s| {
                                         s.font_size = (s.font_size - 1).max(*SIZES.start());
                                     });
-                                }),
-                            ))
-                            .child(
-                                div()
-                                    .w(px(24.))
-                                    .flex()
-                                    .justify_center()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(s.font_size.to_string()),
-                            )
-                            .child(step_button("larger", "icons/plus.svg").on_click(
-                                cx.listener(|this, _, window, cx| {
+                                },
+                            )),
+                        )
+                        .child(
+                            div()
+                                .w(px(24.))
+                                .flex()
+                                .justify_center()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(s.font_size.to_string()),
+                        )
+                        .child(
+                            step_button("larger", "icons/plus.svg").on_click(cx.listener(
+                                |this, _, window, cx| {
                                     this.change_settings(window, cx, |s| {
                                         s.font_size = (s.font_size + 1).min(*SIZES.end());
                                     });
-                                }),
+                                },
                             )),
-                    ),
-            )
-            .child(div().flex().flex_col().gap(px(6.)).child(label("Text color")).child(swatches))
-            .child(
-                row().child(label("Auto-continue lists")).child(
-                    toggle("auto-list", s.auto_list).on_click(cx.listener(|this, _, window, cx| {
-                        this.change_settings(window, cx, |s| s.auto_list = !s.auto_list);
-                    })),
+                        ),
                 ),
             )
             .child(
-                row().child(label("Always on top")).child(
-                    toggle("topmost", s.always_on_top).on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.change_settings(window, cx, |s| s.always_on_top = !s.always_on_top);
-                        },
-                    )),
-                ),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(label("Text color"))
+                    .child(swatches),
             )
+            .child(row().child(label("Auto-continue lists")).child(
+                toggle("auto-list", s.auto_list).on_click(cx.listener(|this, _, window, cx| {
+                    this.change_settings(window, cx, |s| s.auto_list = !s.auto_list);
+                })),
+            ))
+            .child(row().child(label("Always on top")).child(
+                toggle("topmost", s.always_on_top).on_click(cx.listener(|this, _, window, cx| {
+                    this.change_settings(window, cx, |s| s.always_on_top = !s.always_on_top);
+                })),
+            ))
             .child(
                 row()
                     .child(
@@ -708,8 +746,9 @@ impl Render for NotesApp {
             self.note_pane().into_any_element()
         };
         div()
+            // No `track_focus` here: a focusable ancestor calls `prevent_default` on every
+            // mouse-down, which makes gpui skip DefWindowProc and breaks titlebar dragging.
             .key_context("Notes")
-            .track_focus(&self.focus)
             .on_action(cx.listener(Self::new_note))
             .on_action(cx.listener(Self::delete_note))
             .on_action(cx.listener(|this, _: &NextNote, window, cx| this.step(1, window, cx)))

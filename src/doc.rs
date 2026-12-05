@@ -289,16 +289,12 @@ pub fn next_word(text: &str, i: usize) -> usize {
 
 /// Range of the word (or whitespace/punctuation run) around `i`.
 pub fn word_range(text: &str, i: usize) -> Range<usize> {
-    let at = text[i..]
-        .chars()
-        .next()
-        .map(|c| (i, class(c)))
-        .or_else(|| {
-            text[..i]
-                .char_indices()
-                .next_back()
-                .map(|(p, c)| (p, class(c)))
-        });
+    let at = text[i..].chars().next().map(|c| (i, class(c))).or_else(|| {
+        text[..i]
+            .char_indices()
+            .next_back()
+            .map(|(p, c)| (p, class(c)))
+    });
     let Some((p, c)) = at else { return i..i };
     let mut start = p;
     while start > 0 && class(text[..start].chars().next_back().unwrap_or(' ')) == c {
@@ -312,6 +308,7 @@ pub fn word_range(text: &str, i: usize) -> Range<usize> {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
 
@@ -349,7 +346,11 @@ mod tests {
         typed(&mut d, 7, "Z", true);
         assert_eq!(d.bold, vec![4..5, 6..8], "bold insert at end extends");
         typed(&mut d, 4, "Q", false);
-        assert_eq!(d.bold, vec![5..6, 7..9], "plain insert at start is not bold");
+        assert_eq!(
+            d.bold,
+            vec![5..6, 7..9],
+            "plain insert at start is not bold"
+        );
     }
 
     #[test]

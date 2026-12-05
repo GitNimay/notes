@@ -127,6 +127,7 @@ fn read(path: &Path) -> Option<Result<Store, ()>> {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
 
@@ -193,8 +194,8 @@ mod tests {
         let dir = temp("bak");
         Store::default().save(&dir).unwrap();
         sample().save(&dir).unwrap();
-        let bak: Store = serde_json::from_slice(&fs::read(dir.join("notes.json.bak")).unwrap())
-            .unwrap();
+        let bak: Store =
+            serde_json::from_slice(&fs::read(dir.join("notes.json.bak")).unwrap()).unwrap();
         assert_eq!(bak, Store::default());
     }
 

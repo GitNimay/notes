@@ -7,12 +7,13 @@ mod store;
 mod win;
 
 use gpui::{
-    App, AppContext, Application, Bounds, KeyBinding, Pixels, TitlebarOptions, WindowBounds, WindowOptions,
-    point, px, size,
+    App, AppContext, Application, Bounds, KeyBinding, Pixels, TitlebarOptions, WindowBounds,
+    WindowOptions, point, px, size,
 };
 
 use app::{
-    Assets, COLLAPSED_H, CloseSettings, DeleteNote, MIN_W, NewNote, NextNote, NotesApp, PrevNote, ToggleSettings,
+    Assets, COLLAPSED_H, CloseSettings, DeleteNote, MIN_W, NewNote, NextNote, NotesApp, PrevNote,
+    ToggleSettings,
 };
 use store::Store;
 
@@ -22,40 +23,42 @@ const SCREEN_MARGIN: f32 = 24.;
 fn main() {
     let dir = store::default_dir();
     let store = Store::load(&dir);
-    Application::new().with_assets(Assets).run(move |cx: &mut App| {
-        editor::bind_keys(cx);
-        cx.bind_keys([
-            KeyBinding::new("secondary-n", NewNote, None),
-            KeyBinding::new("secondary-w", DeleteNote, None),
-            KeyBinding::new("ctrl-tab", NextNote, None),
-            KeyBinding::new("ctrl-shift-tab", PrevNote, None),
-            KeyBinding::new("secondary-,", ToggleSettings, None),
-            KeyBinding::new("escape", CloseSettings, None),
-        ]);
-        let bounds = initial_bounds(&store, cx);
-        let on_top = store.settings.always_on_top;
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Notes".into()),
-                appears_transparent: true,
+    Application::new()
+        .with_assets(Assets)
+        .run(move |cx: &mut App| {
+            editor::bind_keys(cx);
+            cx.bind_keys([
+                KeyBinding::new("secondary-n", NewNote, None),
+                KeyBinding::new("secondary-w", DeleteNote, None),
+                KeyBinding::new("ctrl-tab", NextNote, None),
+                KeyBinding::new("ctrl-shift-tab", PrevNote, None),
+                KeyBinding::new("secondary-,", ToggleSettings, None),
+                KeyBinding::new("escape", CloseSettings, None),
+            ]);
+            let bounds = initial_bounds(&store, cx);
+            let on_top = store.settings.always_on_top;
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Notes".into()),
+                    appears_transparent: true,
+                    ..Default::default()
+                }),
+                window_min_size: Some(size(px(MIN_W), px(COLLAPSED_H))),
                 ..Default::default()
-            }),
-            window_min_size: Some(size(px(MIN_W), px(COLLAPSED_H))),
-            ..Default::default()
-        };
-        let Ok(window) = cx.open_window(options, |window, cx| {
-            cx.new(|cx| NotesApp::new(store, dir, window, cx))
-        }) else {
-            eprintln!("notes: could not open window");
-            cx.quit();
-            return;
-        };
-        window
-            .update(cx, |_, window, _| win::set_topmost(window, on_top))
-            .ok();
-        cx.activate(true);
-    });
+            };
+            let Ok(window) = cx.open_window(options, |window, cx| {
+                cx.new(|cx| NotesApp::new(store, dir, window, cx))
+            }) else {
+                eprintln!("notes: could not open window");
+                cx.quit();
+                return;
+            };
+            window
+                .update(cx, |_, window, _| win::set_topmost(window, on_top))
+                .ok();
+            cx.activate(true);
+        });
 }
 
 /// Saved geometry if its titlebar is still on a display, else the primary display's top-right.

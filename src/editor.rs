@@ -317,7 +317,14 @@ impl Editor {
     }
 
     /// Replace `range`, leave the caret after the new text, and announce the change.
-    fn edit(&mut self, range: Range<usize>, text: &str, bold: bool, typing: bool, cx: &mut Context<Self>) {
+    fn edit(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        bold: bool,
+        typing: bool,
+        cx: &mut Context<Self>,
+    ) {
         let range = self.clamp(range.start)..self.clamp(range.end);
         self.doc
             .replace(range.clone(), text, bold, self.sel.clone(), typing);
@@ -359,7 +366,11 @@ impl Editor {
         let p = l.pos(self.cursor());
         let x = self.goal_x.unwrap_or(p.x);
         let y = p.y + l.line_height * (dir + 0.5);
-        let target = if y < px(0.) { 0 } else { l.index_at(point(x, y)) };
+        let target = if y < px(0.) {
+            0
+        } else {
+            l.index_at(point(x, y))
+        };
         if select {
             self.select_to(target, cx);
         } else {
@@ -724,10 +735,7 @@ impl EntityInputHandler for Editor {
         let l = self.layout.as_ref()?;
         let range = self.range_from_utf16(&range_utf16);
         let (a, b) = (l.pos(range.start), l.pos(range.end));
-        let origin = point(
-            l.bounds.left() + a.x,
-            l.bounds.top() + a.y - l.scroll,
-        );
+        let origin = point(l.bounds.left() + a.x, l.bounds.top() + a.y - l.scroll);
         let width = if a.y == b.y { b.x - a.x } else { px(1.) };
         Some(Bounds::new(origin, size(width, l.line_height)))
     }
@@ -882,7 +890,13 @@ impl Element for EditorElement {
         let caret_pos = layout.pos(editor.cursor());
         let max_scroll = (layout.height() - bounds.size.height).max(px(0.));
         let mut scroll = editor.scroll;
-        if editor.reveal {
+        // Keep the caret visible after window resizes and font changes too.
+        let reflowed = editor
+            .layout
+            .as_ref()
+            .is_none_or(|l| l.bounds.size != bounds.size || l.line_height != line_height);
+        let reveal = editor.reveal || reflowed;
+        if reveal {
             if caret_pos.y < scroll {
                 scroll = caret_pos.y;
             } else if caret_pos.y + line_height > scroll + bounds.size.height {
@@ -892,10 +906,13 @@ impl Element for EditorElement {
         let scroll = scroll.max(px(0.)).min(max_scroll);
 
         let sel = editor.sel.clone();
-        let selection = if empty { Vec::new() } else { layout.selection_rects(&sel) };
-        let caret = (sel.is_empty() && editor.caret_on).then(|| {
-            Bounds::new(caret_pos, size(px(1.5), line_height))
-        });
+        let selection = if empty {
+            Vec::new()
+        } else {
+            layout.selection_rects(&sel)
+        };
+        let caret = (sel.is_empty() && editor.caret_on)
+            .then(|| Bounds::new(caret_pos, size(px(1.5), line_height)));
         let frame = Frame {
             lines: layout.lines,
             scroll,
@@ -903,7 +920,7 @@ impl Element for EditorElement {
             caret,
             color: style.color,
         };
-        if scroll != editor.scroll || editor.reveal {
+        if scroll != editor.scroll || reveal {
             self.editor.update(cx, |e, _| {
                 e.scroll = scroll;
                 e.reveal = false;
