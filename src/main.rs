@@ -24,10 +24,12 @@ use store::{DEFAULT_SIZE, Store};
 const SCREEN_MARGIN: f32 = 24.;
 
 fn main() {
-    if !win::claim_single_instance() {
+    // Dev hook: a separate data dir runs as an independent instance next to the installed app.
+    let dev_dir = std::env::var_os("NOTES_DATA_DIR").map(std::path::PathBuf::from);
+    if dev_dir.is_none() && !win::claim_single_instance() {
         return;
     }
-    let dir = store::default_dir();
+    let dir = dev_dir.unwrap_or_else(store::default_dir);
     let store = Store::load(&dir);
     Application::new()
         .with_assets(Assets)

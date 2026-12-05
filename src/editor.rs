@@ -1147,7 +1147,13 @@ impl Element for EditorElement {
             };
             (text, vec![dim])
         } else {
-            let text = SharedString::from(editor.doc.text.clone());
+            // Shape every (hidden) marker as `[ ] `: `x` is wider than a space in proportional
+            // fonts, so ticking would nudge the item text. Same byte length, so offsets hold.
+            let mut shaped = editor.doc.text.clone().into_bytes();
+            for c in cbs.iter().filter(|c| c.done) {
+                shaped[c.marker + 1] = b' ';
+            }
+            let text = SharedString::from(String::from_utf8(shaped).unwrap_or_default());
             (text, editor.runs(&style.font(), style.color, &tinted))
         };
         // ponytail: re-shapes every frame; cache by (text, runs, width) if notes get large.
