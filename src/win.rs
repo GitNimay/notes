@@ -5,36 +5,48 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use gpui::{Pixels, Point, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, RECT,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT, RECT,
 };
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, SW_RESTORE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow,
+    FindWindowW, GW_HWNDNEXT, GetCursorPos, GetTopWindow, GetWindow, GetWindowRect, HWND_NOTOPMOST,
+    HWND_TOP, HWND_TOPMOST, IsIconic, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 use windows::core::w;
 
 /// The single-instance mutex handle, kept so the updater can release it before the installer runs.
 static MUTEX: AtomicIsize = AtomicIsize::new(0);
 
-fn hwnd(window: &Window) -> Option<HWND> {
+/// The window's native handle as a plain integer, so it can be stored and sent around.
+pub fn hwnd(window: &Window) -> Option<isize> {
     // Fully qualified: `Window::window_handle` (gpui's own) shadows the trait method.
     let handle = HasWindowHandle::window_handle(window).ok()?;
     match handle.as_raw() {
-        RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
         _ => None,
     }
 }
 
+fn handle(hwnd: isize) -> HWND {
+    HWND(hwnd as *mut _)
+}
+
 /// Pin the window above all others (or release it). WindowKind cannot do this on Windows.
 pub fn set_topmost(window: &Window, on: bool) {
-    let Some(hwnd) = hwnd(window) else { return };
+    if let Some(hwnd) = hwnd(window) {
+        set_topmost_hwnd(hwnd, on);
+    }
+}
+
+pub fn set_topmost_hwnd(hwnd: isize, on: bool) {
     let after = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
-    // SAFETY: hwnd belongs to the live window we were handed; flags leave position/size alone.
+    // SAFETY: hwnd belongs to a live window; flags leave position/size alone.
     // A failure only means the window stays in its current z-band, so it is ignored.
     let _ = unsafe {
         SetWindowPos(
-            hwnd,
+            handle(hwnd),
             Some(after),
             0,
             0,
@@ -45,10 +57,95 @@ pub fn set_topmost(window: &Window, on: bool) {
     };
 }
 
+/// Cursor position in physical screen pixels.
+pub fn cursor_px() -> Option<(i32, i32)> {
+    let mut p = POINT::default();
+    // SAFETY: `p` outlives the call.
+    unsafe { GetCursorPos(&mut p).ok()? };
+    Some((p.x, p.y))
+}
+
+/// Is the left mouse button down right now (whichever window has capture)?
+pub fn lbutton_down() -> bool {
+    // SAFETY: plain query; the high bit means "currently down".
+    unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0 }
+}
+
+/// Outer rectangle in physical screen pixels (`left, top, right, bottom`).
+pub fn outer_rect(hwnd: isize) -> Option<RECT> {
+    let mut r = RECT::default();
+    // SAFETY: `r` outlives the call.
+    unsafe { GetWindowRect(handle(hwnd), &mut r).ok()? };
+    Some(r)
+}
+
+/// Move only (no resize, no z-order change, no activation): cheap enough for every drag tick.
+pub fn move_to(hwnd: isize, x: i32, y: i32) {
+    // SAFETY: hwnd is a live window; a failed move is just a missed frame.
+    let _ = unsafe {
+        SetWindowPos(
+            handle(hwnd),
+            None,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    };
+}
+
+/// Show a window created hidden at an outer rectangle `(x, y, w, h)` in physical px, without
+/// taking focus.
+pub fn show_at(hwnd: isize, (x, y, w, h): (i32, i32, i32, i32), topmost: bool) {
+    let after = if topmost { HWND_TOPMOST } else { HWND_TOP };
+    // SAFETY: hwnd is a live window.
+    let _ = unsafe {
+        SetWindowPos(
+            handle(hwnd),
+            Some(after),
+            x,
+            y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+    };
+}
+
+/// Of the windows in `candidates` whose rectangle contains `at`, the one highest in z-order.
+pub fn topmost_at(candidates: &[isize], at: (i32, i32)) -> Option<isize> {
+    let hit: Vec<isize> = candidates
+        .iter()
+        .copied()
+        .filter(|&h| {
+            outer_rect(h).is_some_and(|r| {
+                (r.left..r.right).contains(&at.0) && (r.top..r.bottom).contains(&at.1)
+            })
+        })
+        .collect();
+    if hit.len() < 2 {
+        return hit.first().copied();
+    }
+    // SAFETY: walking the desktop's top-level z-order; every handle is only compared.
+    unsafe {
+        let mut w = GetTopWindow(None).ok();
+        while let Some(h) = w {
+            if hit.contains(&(h.0 as isize)) {
+                return Some(h.0 as isize);
+            }
+            w = GetWindow(h, GW_HWNDNEXT).ok();
+        }
+    }
+    hit.first().copied()
+}
+
 /// Move the window so its client origin is `want`. gpui places a frameless window slightly off
 /// (it assumes symmetric invisible borders), which would make the window creep on every restart.
 pub fn place_client_origin(window: &Window, want: Point<Pixels>) {
-    let Some(hwnd) = hwnd(window) else { return };
+    let Some(hwnd) = hwnd(window).map(handle) else {
+        return;
+    };
     let got = window.bounds().origin;
     let scale = window.scale_factor();
     let dx = (f32::from(want.x - got.x) * scale).round() as i32;

@@ -8,6 +8,7 @@ use gpui::{
 };
 
 use super::{NotesApp, ease_out};
+use crate::hub::Hub;
 use crate::update::{self, Status};
 use crate::win;
 
@@ -16,9 +17,9 @@ const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// Height of the delete toast, so the card can sit above it.
 const TOAST_CLEARANCE: f32 = 44.;
 
-impl NotesApp {
+impl Hub {
     /// Background loop; does nothing in debug builds unless `NOTES_UPDATE_TEST=1`.
-    pub(super) fn start_update_loop(&mut self, cx: &mut Context<Self>) {
+    pub fn start_update_loop(&mut self, cx: &mut Context<Self>) {
         if !update::enabled() {
             return;
         }
@@ -34,7 +35,7 @@ impl NotesApp {
         .detach();
     }
 
-    pub(super) fn check_updates(&mut self, cx: &mut Context<Self>) {
+    pub fn check_updates(&mut self, cx: &mut Context<Self>) {
         if matches!(self.update, Status::Checking | Status::Ready(_)) {
             return;
         }
@@ -60,29 +61,35 @@ impl NotesApp {
         })
         .detach();
     }
+}
 
+impl NotesApp {
     pub(super) fn restart_to_update(&mut self, cx: &mut Context<Self>) {
-        let Status::Ready(u) = self.update.clone() else {
+        let Status::Ready(u) = self.hub.read(cx).update.clone() else {
             return;
         };
-        self.save_now(cx);
+        self.flush(cx);
         win::release_single_instance();
         match update::launch(&u) {
             Ok(()) => cx.quit(),
             Err(e) => {
                 eprintln!("notes: could not start installer: {e}");
                 win::claim_single_instance();
-                self.update = Status::Failed;
-                cx.notify();
+                self.hub.update(cx, |h, cx| {
+                    h.update = Status::Failed;
+                    cx.notify();
+                });
             }
         }
     }
 
     pub(super) fn update_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Status::Ready(u) = self.update.clone() else {
+        let hub = self.hub.read(cx);
+        let Status::Ready(u) = hub.update.clone() else {
             return None;
         };
-        if self.update_later {
+        // One card is enough: only the first window shows it.
+        if hub.update_later || !hub.is_first(self.data.id) {
             return None;
         }
         let t = self.theme();
@@ -151,8 +158,10 @@ impl NotesApp {
                             .text_color(rgb(t.dim))
                             .hover(move |d| d.bg(rgb(t.faint)))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.update_later = true;
-                                cx.notify();
+                                this.hub.update(cx, |h, cx| {
+                                    h.update_later = true;
+                                    cx.notify();
+                                });
                             })),
                     )
                     .child(

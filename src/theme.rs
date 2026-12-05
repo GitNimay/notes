@@ -89,7 +89,7 @@ pub fn text_color(theme: &Theme, index: usize) -> u32 {
 }
 
 /// Linear blend of two colors; `t` = 0 gives `a`, 1 gives `b`.
-fn mix(a: u32, b: u32, t: f32) -> u32 {
+pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     let channel = |shift: u32| {
         let (x, y) = (((a >> shift) & 0xFF) as f32, ((b >> shift) & 0xFF) as f32);
         ((x + (y - x) * t).round() as u32) << shift

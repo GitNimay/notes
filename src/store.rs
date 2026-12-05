@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
+/// Notes per window.
+pub const MAX_NOTES: usize = 9;
 /// Default window size (logical px); older files are raised to at least this.
 pub const DEFAULT_SIZE: (f32, f32) = (400., 420.);
 const FILE: &str = "notes.json";
@@ -19,15 +21,33 @@ pub struct NoteData {
     pub bold: Vec<Range<usize>>,
 }
 
+/// Per-window look.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
-pub struct Settings {
+pub struct Appearance {
     pub font: String,
     pub font_size: u32,
     /// Text color: 0 = Auto (theme ink), then accents. See `theme::text_color`.
     pub color: usize,
     /// Index into the note color themes.
     pub theme: usize,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            font: "Segoe UI".into(),
+            font_size: 16,
+            color: 0,
+            theme: crate::theme::DEFAULT_THEME,
+        }
+    }
+}
+
+/// Settings shared by every window.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Settings {
     pub auto_list: bool,
     pub always_on_top: bool,
 }
@@ -35,10 +55,6 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            font: "Segoe UI".into(),
-            font_size: 16,
-            color: 0,
-            theme: crate::theme::DEFAULT_THEME,
             auto_list: true,
             always_on_top: true,
         }
@@ -57,13 +73,34 @@ pub struct WinState {
     pub expanded_h: f32,
 }
 
+/// One note window: up to `MAX_NOTES` notes plus its own look and geometry.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct WindowData {
+    pub id: u64,
+    pub notes: Vec<NoteData>,
+    pub active: usize,
+    pub geometry: Option<WinState>,
+    pub appearance: Appearance,
+}
+
+impl Default for WindowData {
+    fn default() -> Self {
+        Self {
+            id: 1,
+            notes: vec![NoteData::default()],
+            active: 0,
+            geometry: None,
+            appearance: Appearance::default(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Store {
     pub version: u32,
-    pub notes: Vec<NoteData>,
-    pub active: usize,
-    pub window: Option<WinState>,
+    pub windows: Vec<WindowData>,
     pub settings: Settings,
 }
 
@@ -71,10 +108,118 @@ impl Default for Store {
     fn default() -> Self {
         Self {
             version: VERSION,
-            notes: vec![NoteData::default()],
+            windows: vec![WindowData::default()],
+            settings: Settings::default(),
+        }
+    }
+}
+
+/// The single-window shape of versions 1 to 3.
+#[derive(Deserialize)]
+#[serde(default)]
+struct Legacy {
+    version: u32,
+    notes: Vec<NoteData>,
+    active: usize,
+    window: Option<WinState>,
+    settings: LegacySettings,
+}
+
+impl Default for Legacy {
+    fn default() -> Self {
+        Self {
+            version: 3,
+            notes: Vec::new(),
             active: 0,
             window: None,
-            settings: Settings::default(),
+            settings: LegacySettings::default(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default)]
+struct LegacySettings {
+    font: String,
+    font_size: u32,
+    color: usize,
+    theme: usize,
+    auto_list: bool,
+    always_on_top: bool,
+}
+
+impl Default for LegacySettings {
+    fn default() -> Self {
+        let (a, s) = (Appearance::default(), Settings::default());
+        Self {
+            font: a.font,
+            font_size: a.font_size,
+            color: a.color,
+            theme: a.theme,
+            auto_list: s.auto_list,
+            always_on_top: s.always_on_top,
+        }
+    }
+}
+
+impl Legacy {
+    /// Upgrade to the current model. More than `MAX_NOTES` notes spill into extra windows.
+    fn into_store(self) -> Store {
+        let Legacy {
+            version,
+            mut notes,
+            active,
+            mut window,
+            mut settings,
+        } = self;
+        if version < 2 {
+            // v1 defaults were a 320x300 window and 14 px text; the new defaults are bigger.
+            if let Some(w) = &mut window {
+                w.w = w.w.max(DEFAULT_SIZE.0);
+                w.expanded_h = w.expanded_h.max(DEFAULT_SIZE.1);
+                if !w.collapsed {
+                    w.h = w.h.max(DEFAULT_SIZE.1);
+                }
+            }
+            if settings.font_size == 14 {
+                settings.font_size = Appearance::default().font_size;
+            }
+        }
+        if version == 2 {
+            // OLED was inserted before Charcoal, shifting every theme index up by one.
+            settings.theme += 1;
+        }
+        if notes.is_empty() {
+            notes.push(NoteData::default());
+        }
+        let appearance = Appearance {
+            font: settings.font,
+            font_size: settings.font_size,
+            color: settings.color,
+            theme: settings.theme,
+        };
+        let windows = notes
+            .chunks(MAX_NOTES)
+            .enumerate()
+            .map(|(i, chunk)| WindowData {
+                id: i as u64 + 1,
+                notes: chunk.to_vec(),
+                active: if i == active / MAX_NOTES {
+                    active % MAX_NOTES
+                } else {
+                    0
+                },
+                geometry: if i == 0 { window } else { None },
+                appearance: appearance.clone(),
+            })
+            .collect();
+        Store {
+            version: VERSION,
+            windows,
+            settings: Settings {
+                auto_list: settings.auto_list,
+                always_on_top: settings.always_on_top,
+            },
         }
     }
 }
@@ -102,34 +247,17 @@ impl Store {
                     .unwrap_or_default()
             }
         };
-        if store.notes.is_empty() {
-            store.notes.push(NoteData::default());
+        if store.windows.is_empty() {
+            store.windows.push(WindowData::default());
         }
-        store.active = store.active.min(store.notes.len() - 1);
-        store.migrate();
+        for w in &mut store.windows {
+            if w.notes.is_empty() {
+                w.notes.push(NoteData::default());
+            }
+            w.active = w.active.min(w.notes.len() - 1);
+        }
+        store.version = VERSION;
         store
-    }
-
-    /// Upgrade a file written by an older version.
-    fn migrate(&mut self) {
-        if self.version < 2 {
-            // v1 defaults were a 320x300 window and 14 px text; the new defaults are bigger.
-            if let Some(w) = &mut self.window {
-                w.w = w.w.max(DEFAULT_SIZE.0);
-                w.expanded_h = w.expanded_h.max(DEFAULT_SIZE.1);
-                if !w.collapsed {
-                    w.h = w.h.max(DEFAULT_SIZE.1);
-                }
-            }
-            if self.settings.font_size == 14 {
-                self.settings.font_size = Settings::default().font_size;
-            }
-        }
-        if self.version == 2 {
-            // OLED was inserted before Charcoal, shifting every theme index up by one.
-            self.settings.theme += 1;
-        }
-        self.version = VERSION;
     }
 
     /// Write `notes.json.tmp`, fsync, keep the previous file as `.bak`, then rename into place.
@@ -148,10 +276,21 @@ impl Store {
     }
 }
 
-/// `None` = missing file, `Some(Err)` = unreadable or invalid JSON.
+/// `None` = missing file, `Some(Err)` = unreadable or invalid JSON. Files from before windows
+/// existed (no `windows` key) are migrated.
 fn read(path: &Path) -> Option<Result<Store, ()>> {
     let bytes = fs::read(path).ok()?;
-    Some(serde_json::from_slice(&bytes).map_err(|_| ()))
+    let parse = || {
+        let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        if value.get("windows").is_some() {
+            serde_json::from_value(value).ok()
+        } else {
+            serde_json::from_value::<Legacy>(value)
+                .ok()
+                .map(Legacy::into_store)
+        }
+    };
+    Some(parse().ok_or(()))
 }
 
 #[cfg(test)]
@@ -166,16 +305,19 @@ mod tests {
     }
 
     fn sample() -> Store {
-        Store {
+        let a = WindowData {
+            id: 1,
             notes: vec![
                 NoteData {
-                    text: "héllo\n- a".into(),
+                    text: "héllo
+- a"
+                    .into(),
                     bold: vec![0..3],
                 },
                 NoteData::default(),
             ],
             active: 1,
-            window: Some(WinState {
+            geometry: Some(WinState {
                 x: 10.,
                 y: 20.,
                 w: 320.,
@@ -183,11 +325,24 @@ mod tests {
                 collapsed: true,
                 expanded_h: 300.,
             }),
-            settings: Settings {
+            appearance: Appearance {
                 font: "Georgia".into(),
                 font_size: 18,
                 color: 3,
                 theme: 4,
+            },
+        };
+        let b = WindowData {
+            id: 7,
+            notes: vec![NoteData {
+                text: "second".into(),
+                bold: vec![],
+            }],
+            ..WindowData::default()
+        };
+        Store {
+            windows: vec![a, b],
+            settings: Settings {
                 auto_list: false,
                 always_on_top: false,
             },
@@ -203,46 +358,90 @@ mod tests {
         assert!(!dir.join("notes.json.tmp").exists());
     }
 
+    fn load_json(name: &str, json: &str) -> Store {
+        let dir = temp(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(FILE), json).unwrap();
+        Store::load(&dir)
+    }
+
     #[test]
     fn v1_file_is_migrated() {
-        let dir = temp("v1");
-        fs::create_dir_all(&dir).unwrap();
         let v1 = r#"{"version": 1, "notes": [{"text": "x"}], "settings": {"font_size": 14, "color": 2},
             "window": {"x": 5, "y": 6, "w": 320, "h": 300, "collapsed": false, "expanded_h": 300}}"#;
-        fs::write(dir.join(FILE), v1).unwrap();
-        let s = Store::load(&dir);
-        let w = s.window.unwrap();
+        let s = load_json("v1", v1);
+        let w = &s.windows[0];
+        let g = w.geometry.unwrap();
         assert_eq!(
-            (s.version, s.settings.font_size, s.settings.color),
-            (3, 16, 2)
+            (s.version, w.appearance.font_size, w.appearance.color),
+            (4, 16, 2)
         );
-        assert_eq!((w.x, w.w, w.h, w.expanded_h), (5., 400., 420., 420.));
-        assert_eq!(s.settings.theme, crate::theme::DEFAULT_THEME);
+        assert_eq!((g.x, g.w, g.h, g.expanded_h), (5., 400., 420., 420.));
+        assert_eq!(w.appearance.theme, crate::theme::DEFAULT_THEME);
 
         let custom = v1.replace("14", "18").replace(
             "\"h\": 300, \"collapsed\": false",
             "\"h\": 40, \"collapsed\": true",
         );
-        fs::write(dir.join(FILE), custom).unwrap();
-        let s = Store::load(&dir);
-        let w = s.window.unwrap();
-        assert_eq!(s.settings.font_size, 18, "custom size is kept");
-        assert_eq!((w.h, w.expanded_h), (40., 420.), "collapsed height is kept");
+        let w = &load_json("v1b", &custom).windows[0];
+        let g = w.geometry.unwrap();
+        assert_eq!(w.appearance.font_size, 18, "custom size is kept");
+        assert_eq!((g.h, g.expanded_h), (40., 420.), "collapsed height is kept");
     }
 
     #[test]
     fn v2_theme_index_shifts_past_oled() {
-        let dir = temp("v2");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            dir.join(FILE),
+        let s = load_json(
+            "v2",
             r#"{"version": 2, "notes": [{"text": "x"}], "settings": {"theme": 0}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            Store::load(&dir).settings.theme,
-            crate::theme::DEFAULT_THEME
         );
+        assert_eq!(s.windows[0].appearance.theme, crate::theme::DEFAULT_THEME);
+    }
+
+    #[test]
+    fn v3_file_becomes_one_window() {
+        let v3 = r#"{"version": 3, "active": 1, "notes": [{"text": "a"}, {"text": "b"}],
+            "window": {"x": 1, "y": 2, "w": 500, "h": 450, "collapsed": false, "expanded_h": 450},
+            "settings": {"font": "Inter", "font_size": 20, "color": 1, "theme": 5,
+                         "auto_list": false, "always_on_top": false}}"#;
+        let s = load_json("v3", v3);
+        assert_eq!(s.windows.len(), 1);
+        let w = &s.windows[0];
+        assert_eq!(
+            (w.notes.len(), w.active, w.geometry.unwrap().w),
+            (2, 1, 500.)
+        );
+        assert_eq!(
+            w.appearance,
+            Appearance {
+                font: "Inter".into(),
+                font_size: 20,
+                color: 1,
+                theme: 5
+            }
+        );
+        assert_eq!(
+            s.settings,
+            Settings {
+                auto_list: false,
+                always_on_top: false
+            }
+        );
+    }
+
+    #[test]
+    fn v3_overflow_spills_into_more_windows() {
+        let notes: Vec<_> = (0..11).map(|i| format!(r#"{{"text": "n{i}"}}"#)).collect();
+        let v3 = format!(
+            r#"{{"version": 3, "active": 10, "notes": [{}]}}"#,
+            notes.join(",")
+        );
+        let s = load_json("v3-overflow", &v3);
+        let lens: Vec<_> = s.windows.iter().map(|w| w.notes.len()).collect();
+        assert_eq!(lens, [9, 2]);
+        assert_eq!(s.windows[1].notes[1].text, "n10");
+        assert_eq!((s.windows[0].active, s.windows[1].active), (0, 1));
+        assert_ne!(s.windows[0].id, s.windows[1].id);
     }
 
     #[test]
@@ -252,11 +451,13 @@ mod tests {
 
     #[test]
     fn partial_json_fills_defaults_and_clamps() {
-        let dir = temp("partial");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(FILE), r#"{"active": 9, "notes": [{"text": "x"}]}"#).unwrap();
-        let s = Store::load(&dir);
-        assert_eq!((s.active, s.notes[0].text.as_str()), (0, "x"));
+        let s = load_json(
+            "partial",
+            r#"{"windows": [{"active": 9, "notes": [{"text": "x"}]}]}"#,
+        );
+        let w = &s.windows[0];
+        assert_eq!((w.active, w.notes[0].text.as_str()), (0, "x"));
+        assert_eq!(w.appearance, Appearance::default());
         assert_eq!(s.settings, Settings::default());
     }
 

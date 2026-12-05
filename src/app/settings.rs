@@ -33,7 +33,7 @@ impl NotesApp {
 
     fn font_menu(&self, max_h: gpui::Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme();
-        let current = self.store.settings.font.as_str();
+        let current = self.data.appearance.font.as_str();
         let items = self.fonts.iter().enumerate().map(|(i, &name)| {
             div()
                 .id(("font", i))
@@ -56,8 +56,8 @@ impl NotesApp {
                             .text_color(self.ink()),
                     )
                 })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.change_settings(window, cx, |s| s.font = name.into());
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.change_appearance(cx, |s| s.font = name.into());
                     this.close_font_menu(cx);
                 }))
         });
@@ -88,7 +88,9 @@ impl NotesApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
-        let s = &self.store.settings;
+        let s = &self.data.appearance;
+        let g = self.hub.read(cx).store.settings.clone();
+        let status = self.hub.read(cx).update.clone();
         let t = self.theme();
         let ink = self.ink();
         let dim = rgb(t.dim);
@@ -180,14 +182,14 @@ impl NotesApp {
 
         let themes = swatch_row().children((0..theme::THEME_COUNT).map(|i| {
             let th = theme::theme(i);
-            swatch(("theme", i), th.bg, th.ink, i == s.theme).on_click(cx.listener(
-                move |this, _, window, cx| this.change_settings(window, cx, |s| s.theme = i),
-            ))
+            swatch(("theme", i), th.bg, th.ink, i == s.theme).on_click(
+                cx.listener(move |this, _, _, cx| this.change_appearance(cx, |s| s.theme = i)),
+            )
         }));
         let colors = swatch_row().children((0..theme::TEXT_COLOR_COUNT).map(|i| {
             swatch(("color", i), theme::text_color(&t, i), t.bg, i == s.color).on_click(
-                cx.listener(move |this, _, window, cx| {
-                    this.change_settings(window, cx, |s| s.color = i);
+                cx.listener(move |this, _, _, cx| {
+                    this.change_appearance(cx, |s| s.color = i);
                 }),
             )
         }));
@@ -217,8 +219,8 @@ impl NotesApp {
                         .items_center()
                         .child(
                             step_button("smaller", "icons/minus.svg").on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.change_settings(window, cx, |s| {
+                                |this, _, _, cx| {
+                                    this.change_appearance(cx, |s| {
                                         s.font_size = (s.font_size - 1).max(*SIZES.start());
                                     });
                                 },
@@ -234,8 +236,8 @@ impl NotesApp {
                         )
                         .child(
                             step_button("larger", "icons/plus.svg").on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.change_settings(window, cx, |s| {
+                                |this, _, _, cx| {
+                                    this.change_appearance(cx, |s| {
                                         s.font_size = (s.font_size + 1).min(*SIZES.end());
                                     });
                                 },
@@ -246,19 +248,19 @@ impl NotesApp {
             .child(section("Note color").child(themes))
             .child(section("Text color").child(colors))
             .child(row().child(label("Auto-continue lists")).child(
-                toggle("auto-list", s.auto_list).on_click(cx.listener(|this, _, window, cx| {
-                    this.change_settings(window, cx, |s| s.auto_list = !s.auto_list);
+                toggle("auto-list", g.auto_list).on_click(cx.listener(|this, _, _, cx| {
+                    this.change_global(cx, |s| s.auto_list = !s.auto_list);
                 })),
             ))
             .child(row().child(label("Always on top")).child(
-                toggle("topmost", s.always_on_top).on_click(cx.listener(|this, _, window, cx| {
-                    this.change_settings(window, cx, |s| s.always_on_top = !s.always_on_top);
+                toggle("topmost", g.always_on_top).on_click(cx.listener(|this, _, _, cx| {
+                    this.change_global(cx, |s| s.always_on_top = !s.always_on_top);
                 })),
             ))
             .child(
                 row()
                     .child(label(concat!("Notes v", env!("CARGO_PKG_VERSION"))))
-                    .child(div().text_color(dim).child(self.update.label()))
+                    .child(div().text_color(dim).child(status.label()))
                     .child(
                         div()
                             .id("check-update")
@@ -271,16 +273,16 @@ impl NotesApp {
                             .border_color(rgb(t.border))
                             .cursor_pointer()
                             .hover(move |d| d.bg(rgb(t.tint)))
-                            .child(if matches!(self.update, Status::Ready(_)) {
+                            .child(if matches!(status, Status::Ready(_)) {
                                 "Restart to update"
                             } else {
                                 "Check for updates"
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if matches!(this.update, Status::Ready(_)) {
+                                if matches!(this.hub.read(cx).update, Status::Ready(_)) {
                                     this.restart_to_update(cx);
                                 } else {
-                                    this.check_updates(cx);
+                                    this.hub.update(cx, |h, cx| h.check_updates(cx));
                                 }
                             })),
                     ),
