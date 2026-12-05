@@ -143,6 +143,8 @@ pub fn check() -> Result<Option<Update>, Box<dyn Error + Send + Sync>> {
         return Err("installer hash mismatch".into());
     }
     let dir = std::env::temp_dir().join("Notes-update");
+    // Drop installers from earlier updates; a failure here only leaves a few MB behind.
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
     let installer = dir.join(&setup.name);
     std::fs::write(&installer, &bytes)?;
