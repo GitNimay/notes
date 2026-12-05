@@ -1,4 +1,84 @@
-mod doc;
-mod store;
+//! Notes: a tiny always-on-top note window for Windows, built on GPUI.
 
-fn main() {}
+mod app;
+mod doc;
+mod editor;
+mod store;
+mod win;
+
+use gpui::{
+    App, AppContext, Application, Bounds, KeyBinding, Pixels, TitlebarOptions, WindowBounds, WindowOptions,
+    point, px, size,
+};
+
+use app::{
+    Assets, COLLAPSED_H, CloseSettings, DeleteNote, MIN_W, NewNote, NextNote, NotesApp, PrevNote, ToggleSettings,
+};
+use store::Store;
+
+const DEFAULT_SIZE: (f32, f32) = (320., 300.);
+const SCREEN_MARGIN: f32 = 24.;
+
+fn main() {
+    let dir = store::default_dir();
+    let store = Store::load(&dir);
+    Application::new().with_assets(Assets).run(move |cx: &mut App| {
+        editor::bind_keys(cx);
+        cx.bind_keys([
+            KeyBinding::new("secondary-n", NewNote, None),
+            KeyBinding::new("secondary-w", DeleteNote, None),
+            KeyBinding::new("ctrl-tab", NextNote, None),
+            KeyBinding::new("ctrl-shift-tab", PrevNote, None),
+            KeyBinding::new("secondary-,", ToggleSettings, None),
+            KeyBinding::new("escape", CloseSettings, None),
+        ]);
+        let bounds = initial_bounds(&store, cx);
+        let on_top = store.settings.always_on_top;
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Notes".into()),
+                appears_transparent: true,
+                ..Default::default()
+            }),
+            window_min_size: Some(size(px(MIN_W), px(COLLAPSED_H))),
+            ..Default::default()
+        };
+        let Ok(window) = cx.open_window(options, |window, cx| {
+            cx.new(|cx| NotesApp::new(store, dir, window, cx))
+        }) else {
+            eprintln!("notes: could not open window");
+            cx.quit();
+            return;
+        };
+        window
+            .update(cx, |_, window, _| win::set_topmost(window, on_top))
+            .ok();
+        cx.activate(true);
+    });
+}
+
+/// Saved geometry if its titlebar is still on a display, else the primary display's top-right.
+fn initial_bounds(store: &Store, cx: &App) -> Bounds<Pixels> {
+    let (w, h) = store
+        .window
+        .map_or(DEFAULT_SIZE, |ws| (ws.w.max(MIN_W), ws.h.max(COLLAPSED_H)));
+    let window_size = size(px(w), px(h));
+    if let Some(ws) = store.window {
+        let grab = point(px(ws.x + 40.), px(ws.y + 15.));
+        if cx.displays().iter().any(|d| d.bounds().contains(&grab)) {
+            return Bounds::new(point(px(ws.x), px(ws.y)), window_size);
+        }
+    }
+    match cx.primary_display() {
+        Some(d) => {
+            let area = d.bounds();
+            let origin = point(
+                area.right() - window_size.width - px(SCREEN_MARGIN),
+                area.top() + px(SCREEN_MARGIN),
+            );
+            Bounds::new(origin, window_size)
+        }
+        None => Bounds::centered(None, window_size, cx),
+    }
+}
