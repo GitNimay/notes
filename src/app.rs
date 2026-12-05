@@ -922,6 +922,10 @@ impl Render for NotesApp {
                 d.child(
                     div()
                         .absolute()
+                        // Without an inset, absolute children sit at their flow position,
+                        // i.e. below the full-height content and off-screen.
+                        .top_0()
+                        .left_0()
                         .size_full()
                         .border_2()
                         .border_color(Hsla::from(rgb(accent)).opacity(0.9 * glow)),
