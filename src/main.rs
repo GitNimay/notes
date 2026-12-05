@@ -55,7 +55,10 @@ fn main() {
                 return;
             };
             window
-                .update(cx, |_, window, _| win::set_topmost(window, on_top))
+                .update(cx, |_, window, _| {
+                    win::place_client_origin(window, bounds.origin);
+                    win::set_topmost(window, on_top);
+                })
                 .ok();
             cx.activate(true);
         });
@@ -69,8 +72,20 @@ fn initial_bounds(store: &Store, cx: &App) -> Bounds<Pixels> {
     let window_size = size(px(w), px(h));
     if let Some(ws) = store.window {
         let grab = point(px(ws.x + 40.), px(ws.y + 15.));
-        if cx.displays().iter().any(|d| d.bounds().contains(&grab)) {
-            return Bounds::new(point(px(ws.x), px(ws.y)), window_size);
+        if let Some(area) = cx
+            .displays()
+            .iter()
+            .map(|d| d.bounds())
+            .find(|b| b.contains(&grab))
+        {
+            // Keep the whole window on the display it was last on.
+            let x = px(ws.x)
+                .min(area.right() - window_size.width)
+                .max(area.left());
+            let y = px(ws.y)
+                .min(area.bottom() - window_size.height)
+                .max(area.top());
+            return Bounds::new(point(x, y), window_size);
         }
     }
     match cx.primary_display() {
