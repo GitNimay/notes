@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
+/// Default window size (logical px); older files are raised to at least this.
+pub const DEFAULT_SIZE: (f32, f32) = (400., 420.);
 const FILE: &str = "notes.json";
 
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
@@ -22,8 +24,10 @@ pub struct NoteData {
 pub struct Settings {
     pub font: String,
     pub font_size: u32,
-    /// Index into the text color palette.
+    /// Text color: 0 = Auto (theme ink), then accents. See `theme::text_color`.
     pub color: usize,
+    /// Index into the note color themes.
+    pub theme: usize,
     pub auto_list: bool,
     pub always_on_top: bool,
 }
@@ -32,8 +36,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             font: "Segoe UI".into(),
-            font_size: 14,
+            font_size: 16,
             color: 0,
+            theme: 0,
             auto_list: true,
             always_on_top: true,
         }
@@ -101,7 +106,26 @@ impl Store {
             store.notes.push(NoteData::default());
         }
         store.active = store.active.min(store.notes.len() - 1);
+        store.migrate();
         store
+    }
+
+    /// Upgrade a file written by an older version.
+    fn migrate(&mut self) {
+        if self.version < 2 {
+            // v1 defaults were a 320x300 window and 14 px text; the new defaults are bigger.
+            if let Some(w) = &mut self.window {
+                w.w = w.w.max(DEFAULT_SIZE.0);
+                w.expanded_h = w.expanded_h.max(DEFAULT_SIZE.1);
+                if !w.collapsed {
+                    w.h = w.h.max(DEFAULT_SIZE.1);
+                }
+            }
+            if self.settings.font_size == 14 {
+                self.settings.font_size = Settings::default().font_size;
+            }
+        }
+        self.version = VERSION;
     }
 
     /// Write `notes.json.tmp`, fsync, keep the previous file as `.bak`, then rename into place.
@@ -159,6 +183,7 @@ mod tests {
                 font: "Georgia".into(),
                 font_size: 18,
                 color: 3,
+                theme: 4,
                 auto_list: false,
                 always_on_top: false,
             },
@@ -172,6 +197,33 @@ mod tests {
         sample().save(&dir).unwrap();
         assert_eq!(Store::load(&dir), sample());
         assert!(!dir.join("notes.json.tmp").exists());
+    }
+
+    #[test]
+    fn v1_file_is_migrated() {
+        let dir = temp("v1");
+        fs::create_dir_all(&dir).unwrap();
+        let v1 = r#"{"version": 1, "notes": [{"text": "x"}], "settings": {"font_size": 14, "color": 2},
+            "window": {"x": 5, "y": 6, "w": 320, "h": 300, "collapsed": false, "expanded_h": 300}}"#;
+        fs::write(dir.join(FILE), v1).unwrap();
+        let s = Store::load(&dir);
+        let w = s.window.unwrap();
+        assert_eq!(
+            (s.version, s.settings.font_size, s.settings.color),
+            (2, 16, 2)
+        );
+        assert_eq!((w.x, w.w, w.h, w.expanded_h), (5., 400., 420., 420.));
+        assert_eq!(s.settings.theme, 0);
+
+        let custom = v1.replace("14", "18").replace(
+            "\"h\": 300, \"collapsed\": false",
+            "\"h\": 40, \"collapsed\": true",
+        );
+        fs::write(dir.join(FILE), custom).unwrap();
+        let s = Store::load(&dir);
+        let w = s.window.unwrap();
+        assert_eq!(s.settings.font_size, 18, "custom size is kept");
+        assert_eq!((w.h, w.expanded_h), (40., 420.), "collapsed height is kept");
     }
 
     #[test]

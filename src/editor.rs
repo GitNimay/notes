@@ -10,10 +10,9 @@ use gpui::{
     FontWeight, GlobalElementId, Hsla, InspectorElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollWheelEvent,
     SharedString, Style, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    WrappedLine, actions, div, fill, point, prelude::*, px, relative, rgb, size,
+    WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 
-use crate::app::DIM;
 use crate::doc::{self, Doc, ListEnter};
 use crate::store::NoteData;
 
@@ -758,8 +757,8 @@ impl Render for Editor {
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .size_full()
-            .px(px(12.))
-            .py(px(8.))
+            .px(px(18.))
+            .py(px(10.))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::delete_word_left))
@@ -864,7 +863,7 @@ impl Element for EditorElement {
             let dim = TextRun {
                 len: text.len(),
                 font: style.font(),
-                color: rgb(DIM).into(),
+                color: style.color.opacity(0.45),
                 background_color: None,
                 underline: None,
                 strikethrough: None,

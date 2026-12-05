@@ -1,18 +1,21 @@
 //! Root view: titlebar, note dots, settings page, delete toast, collapse tween, autosave.
 
+mod settings;
+
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AssetSource, Context, Entity, FocusHandle, Focusable,
-    FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    Render, Result, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, WindowControlArea, actions, div, prelude::*, px, rgb, size, svg,
+    Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Render,
+    Result, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    WindowControlArea, actions, div, prelude::*, px, rgb, size, svg,
 };
 
 use crate::editor::{Changed, Editor};
 use crate::store::{NoteData, Settings, Store, WinState};
+use crate::theme::{self, Theme};
 use crate::win;
 
 actions!(
@@ -29,37 +32,52 @@ actions!(
     ]
 );
 
-pub const BG: u32 = 0x171717;
-const TITLEBAR: u32 = 0x1D1D1D;
-const BORDER: u32 = 0x2A2A2A;
-pub const DIM: u32 = 0x7A746B;
-const DOT_IDLE: u32 = 0x4A463F;
-const HOVER: u32 = 0x2A2A2A;
-
-pub const TITLEBAR_H: f32 = 30.;
+pub const TITLEBAR_H: f32 = 36.;
 /// Titlebar plus the 1px window border above and below.
 pub const COLLAPSED_H: f32 = TITLEBAR_H + 2.;
-pub const MIN_W: f32 = 220.;
+pub const MIN_W: f32 = 260.;
 /// Minimum height while expanded. The OS-level minimum is only `COLLAPSED_H`, because it also
 /// applies to programmatic resizes and would otherwise block collapsing.
-pub const MIN_H: f32 = 140.;
+pub const MIN_H: f32 = 180.;
 const MAX_DOTS: usize = 7;
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 const TOAST_TIME: Duration = Duration::from_secs(5);
 const COLLAPSE_TIME: f32 = 0.16;
 
-const PALETTE: [u32; 6] = [0xF2E8D8, 0xE3B865, 0xA8C79A, 0x8FB8DE, 0xE09A9A, 0xB9A6E0];
-const FONTS: [&str; 5] = [
-    "Segoe UI",
-    "Candara",
-    "Georgia",
-    "Cascadia Mono",
-    "Consolas",
+/// (family, bundled with the app). Non-bundled fonts are only offered when installed.
+const FONTS: [(&str, bool); 12] = [
+    ("Segoe UI", false),
+    ("Inter", true),
+    ("JetBrains Mono", true),
+    ("Arial", false),
+    ("Calibri", false),
+    ("Verdana", false),
+    ("Georgia", false),
+    ("Times New Roman", false),
+    ("Cascadia Code", false),
+    ("Consolas", false),
+    ("Comic Sans MS", false),
+    ("Candara", false),
 ];
 const FALLBACK_FONT: &str = "Segoe UI";
-const SIZES: std::ops::RangeInclusive<u32> = 11..=22;
+const SIZES: std::ops::RangeInclusive<u32> = 12..=26;
 
-/// Embedded SVG icons (14px, 1.5px stroke).
+/// Static Regular + Bold faces of the bundled families (SIL OFL, see assets/fonts).
+const BUNDLED_FONTS: [&[u8]; 4] = [
+    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../assets/fonts/Inter-Bold.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
+];
+
+pub fn register_fonts(cx: &App) {
+    let fonts = BUNDLED_FONTS.iter().map(|b| Cow::Borrowed(*b)).collect();
+    if let Err(e) = cx.text_system().add_fonts(fonts) {
+        eprintln!("notes: could not load bundled fonts: {e}");
+    }
+}
+
+/// Embedded SVG icons (14-unit grid, 1.5 stroke).
 pub struct Assets;
 
 impl AssetSource for Assets {
@@ -67,6 +85,7 @@ impl AssetSource for Assets {
         let bytes: &'static [u8] = match path {
             "icons/plus.svg" => include_bytes!("../assets/icons/plus.svg"),
             "icons/minus.svg" => include_bytes!("../assets/icons/minus.svg"),
+            "icons/chevron.svg" => include_bytes!("../assets/icons/chevron.svg"),
             "icons/check.svg" => include_bytes!("../assets/icons/check.svg"),
             "icons/trash.svg" => include_bytes!("../assets/icons/trash.svg"),
             "icons/settings.svg" => include_bytes!("../assets/icons/settings.svg"),
@@ -94,6 +113,10 @@ pub struct NotesApp {
     editor: Entity<Editor>,
     focus: FocusHandle,
     fonts: Vec<&'static str>,
+    font_menu: bool,
+    menu_gen: usize,
+    /// When the font menu last closed by clicking outside it (see `toggle_font_menu`).
+    menu_closed: Instant,
     settings_open: bool,
     /// Bumped on every pane change; restarts the pane animation.
     pane_gen: usize,
@@ -122,12 +145,16 @@ impl NotesApp {
         let installed = cx.text_system().all_font_names();
         let fonts: Vec<&'static str> = FONTS
             .into_iter()
-            .filter(|f| *f == FALLBACK_FONT || installed.iter().any(|n| n == f))
+            .filter(|(f, bundled)| {
+                *bundled || *f == FALLBACK_FONT || installed.iter().any(|n| n == f)
+            })
+            .map(|(f, _)| f)
             .collect();
         if !fonts.contains(&store.settings.font.as_str()) {
             store.settings.font = FALLBACK_FONT.into();
         }
-        store.settings.color = store.settings.color.min(PALETTE.len() - 1);
+        store.settings.color = store.settings.color.min(theme::TEXT_COLOR_COUNT - 1);
+        store.settings.theme = store.settings.theme.min(theme::THEME_COUNT - 1);
         store.settings.font_size = store.settings.font_size.clamp(*SIZES.start(), *SIZES.end());
 
         let note = store.notes[store.active].clone();
@@ -135,7 +162,7 @@ impl NotesApp {
         let editor = cx.new(|cx| Editor::new(&note, auto_list, cx));
         let ws = store.window;
         let collapsed = ws.is_some_and(|w| w.collapsed);
-        let expanded_h = ws.map_or(300., |w| w.expanded_h);
+        let expanded_h = ws.map_or(crate::store::DEFAULT_SIZE.1, |w| w.expanded_h);
 
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -168,6 +195,9 @@ impl NotesApp {
             editor,
             focus: cx.focus_handle(),
             fonts,
+            font_menu: false,
+            menu_gen: 0,
+            menu_closed: Instant::now(),
             settings_open: false,
             pane_gen: 0,
             collapsed,
@@ -299,6 +329,7 @@ impl NotesApp {
 
     fn toggle_settings(&mut self, _: &ToggleSettings, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
+        self.font_menu = false;
         self.pane_gen += 1;
         if self.settings_open {
             window.focus(&self.focus);
@@ -309,7 +340,10 @@ impl NotesApp {
     }
 
     fn close_settings(&mut self, _: &CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open {
+        if self.font_menu {
+            self.font_menu = false;
+            cx.notify();
+        } else if self.settings_open {
             self.toggle_settings(&ToggleSettings, window, cx);
         }
     }
@@ -381,29 +415,40 @@ impl NotesApp {
         .detach();
     }
 
-    fn accent(&self) -> Hsla {
-        rgb(PALETTE[self.store.settings.color]).into()
+    fn theme(&self) -> Theme {
+        theme::theme(self.store.settings.theme)
     }
 
-    fn icon_button(id: &'static str, icon: &'static str, color: Hsla) -> Stateful<gpui::Div> {
+    /// Text color of the note: the theme ink or the chosen accent.
+    fn ink(&self) -> Hsla {
+        rgb(theme::text_color(&self.theme(), self.store.settings.color)).into()
+    }
+
+    fn icon_button(
+        id: &'static str,
+        icon: &'static str,
+        color: Hsla,
+        hover: u32,
+    ) -> Stateful<gpui::Div> {
         div()
             .id(id)
-            .size(px(24.))
+            .size(px(28.))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(4.))
+            .rounded(px(6.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)))
-            .child(svg().path(icon).size(px(14.)).text_color(color))
+            .hover(move |s| s.bg(rgb(hover)))
+            .child(svg().path(icon).size(px(16.)).text_color(color))
     }
 
     fn titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let notes = self.store.notes.len();
         let active = self.store.active;
-        let accent = self.accent();
-        let dim: Hsla = rgb(DIM).into();
+        let t = self.theme();
+        let accent = self.ink();
+        let dim: Hsla = rgb(t.dim).into();
         let hover_only =
             |el: Stateful<gpui::Div>| el.opacity(0.).group_hover("titlebar", |s| s.opacity(1.));
 
@@ -415,11 +460,11 @@ impl NotesApp {
                     let color: Hsla = if i == active {
                         accent
                     } else {
-                        rgb(DOT_IDLE).into()
+                        rgb(t.faint).into()
                     };
                     div()
                         .id(("dot", i))
-                        .w(px(14.))
+                        .w(px(16.))
                         .h(px(TITLEBAR_H))
                         .flex()
                         .items_center()
@@ -428,13 +473,13 @@ impl NotesApp {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.switch_to(i, window, cx);
                         }))
-                        .child(div().size(px(6.)).rounded_full().bg(color))
+                        .child(div().size(px(7.)).rounded_full().bg(color))
                 }))
                 .into_any_element()
         } else {
             div()
                 .px(px(4.))
-                .text_size(px(11.))
+                .text_size(px(12.))
                 .text_color(dim)
                 .child(format!("{}/{}", active + 1, notes))
                 .into_any_element()
@@ -446,10 +491,6 @@ impl NotesApp {
             .flex_none()
             .flex()
             .items_center()
-            .bg(rgb(TITLEBAR))
-            .when(!self.body_hidden, |d| {
-                d.border_b_1().border_color(rgb(BORDER))
-            })
             .child(
                 div()
                     .flex_1()
@@ -470,18 +511,18 @@ impl NotesApp {
                 div()
                     .flex()
                     .items_center()
-                    .pr(px(4.))
+                    .pr(px(6.))
                     .child(
-                        hover_only(Self::icon_button("trash", "icons/trash.svg", dim)).on_click(
-                            cx.listener(|this, _, window, cx| {
+                        hover_only(Self::icon_button("trash", "icons/trash.svg", dim, t.tint))
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.delete_note(&DeleteNote, window, cx)
-                            }),
-                        ),
+                            })),
                     )
                     .child(
-                        hover_only(Self::icon_button("plus", "icons/plus.svg", dim)).on_click(
-                            cx.listener(|this, _, window, cx| this.new_note(&NewNote, window, cx)),
-                        ),
+                        hover_only(Self::icon_button("plus", "icons/plus.svg", dim, t.tint))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.new_note(&NewNote, window, cx)
+                            })),
                     )
                     .child(dots)
                     .child(
@@ -489,6 +530,7 @@ impl NotesApp {
                             "settings",
                             "icons/settings.svg",
                             if self.settings_open { accent } else { dim },
+                            t.tint,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_settings(&ToggleSettings, window, cx);
@@ -506,200 +548,32 @@ impl NotesApp {
             .font_family(s.font.clone())
             .text_size(px(s.font_size as f32))
             .line_height(px((s.font_size as f32 * 1.5).round()))
-            .text_color(self.accent())
+            .text_color(self.ink())
             .child(self.editor.clone())
-    }
-
-    fn settings_pane(&self, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
-        let s = &self.store.settings;
-        let accent = self.accent();
-        let dim: Hsla = rgb(DIM).into();
-        let label = |text: &'static str| div().text_size(px(12.)).text_color(dim).child(text);
-        let row = || div().flex().items_center().justify_between().min_h(px(24.));
-        let toggle = |id: &'static str, on: bool| {
-            div()
-                .id(id)
-                .w(px(30.))
-                .h(px(16.))
-                .px(px(2.))
-                .flex()
-                .items_center()
-                .rounded_full()
-                .cursor_pointer()
-                .bg(if on { accent } else { rgb(BORDER).into() })
-                .when(on, |d| d.justify_end())
-                .child(div().size(px(12.)).rounded_full().bg(rgb(BG)))
-        };
-        let step_button = |id: &'static str, icon: &'static str| Self::icon_button(id, icon, dim);
-
-        let fonts =
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(2.))
-                .children(self.fonts.iter().enumerate().map(|(i, name)| {
-                    let name = *name;
-                    div()
-                        .id(("font", i))
-                        .px(px(6.))
-                        .h(px(22.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .font_family(name)
-                        .text_size(px(12.))
-                        .text_color(if name == s.font { accent } else { dim })
-                        .when(name == s.font, |d| d.bg(rgb(HOVER)))
-                        .hover(|d| d.bg(rgb(HOVER)))
-                        .child(name)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.change_settings(window, cx, |s| s.font = name.into());
-                        }))
-                }));
-
-        let swatches = div()
-            .flex()
-            .gap(px(8.))
-            .children(PALETTE.iter().enumerate().map(|(i, c)| {
-                div()
-                    .id(("swatch", i))
-                    .size(px(20.))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .bg(rgb(*c))
-                    .when(i == s.color, |d| {
-                        d.child(
-                            svg()
-                                .path("icons/check.svg")
-                                .size(px(12.))
-                                .text_color(rgb(BG)),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.change_settings(window, cx, |s| s.color = i);
-                    }))
-            }));
-
-        div()
-            .id("settings")
-            .track_focus(&self.focus)
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_y_scroll()
-            .px(px(14.))
-            .py(px(10.))
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .font_family(FALLBACK_FONT)
-            .text_size(px(12.))
-            .text_color(rgb(0xF2E8D8))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(label("Font"))
-                    .child(fonts),
-            )
-            .child(
-                row().child(label("Font size")).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .child(
-                            step_button("smaller", "icons/minus.svg").on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.change_settings(window, cx, |s| {
-                                        s.font_size = (s.font_size - 1).max(*SIZES.start());
-                                    });
-                                },
-                            )),
-                        )
-                        .child(
-                            div()
-                                .w(px(24.))
-                                .flex()
-                                .justify_center()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(s.font_size.to_string()),
-                        )
-                        .child(
-                            step_button("larger", "icons/plus.svg").on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.change_settings(window, cx, |s| {
-                                        s.font_size = (s.font_size + 1).min(*SIZES.end());
-                                    });
-                                },
-                            )),
-                        ),
-                ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(label("Text color"))
-                    .child(swatches),
-            )
-            .child(row().child(label("Auto-continue lists")).child(
-                toggle("auto-list", s.auto_list).on_click(cx.listener(|this, _, window, cx| {
-                    this.change_settings(window, cx, |s| s.auto_list = !s.auto_list);
-                })),
-            ))
-            .child(row().child(label("Always on top")).child(
-                toggle("topmost", s.always_on_top).on_click(cx.listener(|this, _, window, cx| {
-                    this.change_settings(window, cx, |s| s.always_on_top = !s.always_on_top);
-                })),
-            ))
-            .child(
-                row()
-                    .child(
-                        div()
-                            .id("quit")
-                            .px(px(10.))
-                            .h(px(24.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .cursor_pointer()
-                            .hover(|d| d.bg(rgb(HOVER)))
-                            .child("Quit")
-                            .on_click(cx.listener(|this, _, _, cx| this.quit(cx))),
-                    )
-                    .child(label(concat!("Notes v", env!("CARGO_PKG_VERSION")))),
-            )
     }
 
     fn toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let toast = self.toast.as_ref()?;
+        let t = self.theme();
         let pill = div()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .px(px(10.))
-            .h(px(26.))
-            .rounded(px(6.))
-            .bg(rgb(0x262626))
+            .gap(px(10.))
+            .px(px(14.))
+            .h(px(32.))
+            .rounded(px(8.))
+            .bg(rgb(t.tint))
             .border_1()
-            .border_color(rgb(BORDER))
-            .text_size(px(12.))
-            .text_color(rgb(0xF2E8D8))
+            .border_color(rgb(t.border))
+            .text_size(px(13.))
+            .text_color(rgb(t.ink))
             .child("Note deleted")
-            .child(div().text_color(rgb(DIM)).child("·"))
+            .child(div().text_color(rgb(t.dim)).child("·"))
             .child(
                 div()
                     .id("undo")
                     .cursor_pointer()
-                    .text_color(self.accent())
+                    .text_color(self.ink())
                     .child("Undo")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.undo_delete(&UndoDelete, window, cx);
@@ -713,7 +587,7 @@ impl NotesApp {
         Some(
             div()
                 .absolute()
-                .bottom(px(10.))
+                .bottom(px(14.))
                 .left_0()
                 .right_0()
                 .flex()
@@ -725,9 +599,10 @@ impl NotesApp {
 }
 
 impl Render for NotesApp {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme();
         let pane = if self.settings_open {
-            self.settings_pane(cx)
+            self.settings_pane(window, cx)
                 .with_animation(
                     ("pane", self.pane_gen),
                     Animation::new(Duration::from_millis(160)).with_easing(ease_out),
@@ -761,9 +636,9 @@ impl Render for NotesApp {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(rgb(BG))
+            .bg(rgb(t.bg))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(t.border))
             .child(self.titlebar(cx))
             .when(!self.body_hidden, |d| d.child(pane))
             .children(self.toast(cx))

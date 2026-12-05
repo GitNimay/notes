@@ -4,6 +4,7 @@ mod app;
 mod doc;
 mod editor;
 mod store;
+mod theme;
 mod win;
 
 use gpui::{
@@ -15,9 +16,8 @@ use app::{
     Assets, COLLAPSED_H, CloseSettings, DeleteNote, MIN_W, NewNote, NextNote, NotesApp, PrevNote,
     ToggleSettings,
 };
-use store::Store;
+use store::{DEFAULT_SIZE, Store};
 
-const DEFAULT_SIZE: (f32, f32) = (320., 300.);
 const SCREEN_MARGIN: f32 = 24.;
 
 fn main() {
@@ -26,6 +26,7 @@ fn main() {
     Application::new()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
+            app::register_fonts(cx);
             editor::bind_keys(cx);
             cx.bind_keys([
                 KeyBinding::new("secondary-n", NewNote, None),
