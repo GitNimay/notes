@@ -1,5 +1,7 @@
 //! Notes: a tiny always-on-top note window for Windows, built on GPUI.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod doc;
 mod editor;
@@ -21,6 +23,9 @@ use store::{DEFAULT_SIZE, Store};
 const SCREEN_MARGIN: f32 = 24.;
 
 fn main() {
+    if !win::claim_single_instance() {
+        return;
+    }
     let dir = store::default_dir();
     let store = Store::load(&dir);
     Application::new()

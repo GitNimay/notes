@@ -2,11 +2,13 @@
 
 use gpui::{Pixels, Point, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, RECT};
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SetWindowPos,
+    FindWindowW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, SW_RESTORE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow,
 };
+use windows::core::w;
 
 fn hwnd(window: &Window) -> Option<HWND> {
     // Fully qualified: `Window::window_handle` (gpui's own) shadows the trait method.
@@ -59,5 +61,28 @@ pub fn place_client_origin(window: &Window, want: Point<Pixels>) {
             0,
             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
         );
+    }
+}
+
+/// Claim the single-instance mutex (the installer's `AppMutex` uses the same name).
+/// Returns false when another instance owns it, after bringing that instance's window forward.
+/// Two instances would overwrite each other's `notes.json`.
+pub fn claim_single_instance() -> bool {
+    // SAFETY: plain Win32 calls with static arguments. The mutex handle is intentionally kept
+    // for the life of the process; the OS releases it on exit.
+    unsafe {
+        let Ok(_mutex) = CreateMutexW(None, false, w!("Local\\NotesApp-GitNimay")) else {
+            return true;
+        };
+        if GetLastError() != ERROR_ALREADY_EXISTS {
+            return true;
+        }
+        if let Ok(other) = FindWindowW(None, w!("Notes")) {
+            if IsIconic(other).as_bool() {
+                let _ = ShowWindow(other, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(other);
+        }
+        false
     }
 }
