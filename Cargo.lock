@@ -3342,9 +3342,12 @@ name = "notes"
 version = "0.1.0"
 dependencies = [
  "dirs 7.0.0",
+ "embed-resource",
  "gpui",
+ "raw-window-handle",
  "serde",
  "serde_json",
+ "windows 0.61.3",
 ]
 
 [[package]]
