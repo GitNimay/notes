@@ -16,8 +16,8 @@ $text = [IO.File]::ReadAllText($path)
 $new = [regex]::new('(?m)^version = ".*?"').Replace($text, "version = `"$Version`"", 1)
 [IO.File]::WriteAllText($path, $new)   # no BOM, unlike Set-Content -Encoding utf8 on 5.1
 
-cargo metadata --format-version 1 --no-deps | Out-Null   # refreshes the root version in Cargo.lock
-if ($LASTEXITCODE) { throw 'cargo metadata failed' }
+cargo update --workspace --offline -q   # rewrites only our own version in Cargo.lock
+if ($LASTEXITCODE) { throw 'cargo update failed' }
 git add Cargo.toml Cargo.lock
 git commit -m "Release $tag"
 if ($LASTEXITCODE) { throw 'commit failed' }
