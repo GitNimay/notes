@@ -89,8 +89,16 @@ impl NotesApp {
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let s = &self.data.appearance;
-        let g = self.hub.read(cx).store.settings.clone();
-        let status = self.hub.read(cx).update.clone();
+        // Copy out only what this page shows; cloning `Status` would deep-copy the release notes.
+        let (auto_list, always_on_top, status_ready, status_label) = {
+            let hub = self.hub.read(cx);
+            (
+                hub.store.settings.auto_list,
+                hub.store.settings.always_on_top,
+                matches!(&hub.update, Status::Ready(_)),
+                hub.update.label(),
+            )
+        };
         let t = self.theme();
         let ink = self.ink();
         let dim = rgb(t.dim);
@@ -153,10 +161,10 @@ impl NotesApp {
                     .border_color(rgb(t.border))
                     .cursor_pointer()
                     .hover(move |d| d.bg(rgb(t.tint)))
-                    .font_family(s.font.clone())
+                    .font_family(self.font_shared.clone())
                     .text_size(px(15.))
                     .text_color(rgb(t.ink))
-                    .child(s.font.clone())
+                    .child(self.font_shared.clone())
                     .child(
                         svg()
                             .path("icons/chevron.svg")
@@ -248,19 +256,19 @@ impl NotesApp {
             .child(section("Note color").child(themes))
             .child(section("Text color").child(colors))
             .child(row().child(label("Auto-continue lists")).child(
-                toggle("auto-list", g.auto_list).on_click(cx.listener(|this, _, _, cx| {
+                toggle("auto-list", auto_list).on_click(cx.listener(|this, _, _, cx| {
                     this.change_global(cx, |s| s.auto_list = !s.auto_list);
                 })),
             ))
             .child(row().child(label("Always on top")).child(
-                toggle("topmost", g.always_on_top).on_click(cx.listener(|this, _, _, cx| {
+                toggle("topmost", always_on_top).on_click(cx.listener(|this, _, _, cx| {
                     this.change_global(cx, |s| s.always_on_top = !s.always_on_top);
                 })),
             ))
             .child(
                 row()
                     .child(label(concat!("Notes v", env!("CARGO_PKG_VERSION"))))
-                    .child(div().text_color(dim).child(status.label()))
+                    .child(div().text_color(dim).child(status_label))
                     .child(
                         div()
                             .id("check-update")
@@ -273,7 +281,7 @@ impl NotesApp {
                             .border_color(rgb(t.border))
                             .cursor_pointer()
                             .hover(move |d| d.bg(rgb(t.tint)))
-                            .child(if matches!(status, Status::Ready(_)) {
+                            .child(if status_ready {
                                 "Restart to update"
                             } else {
                                 "Check for updates"

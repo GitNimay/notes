@@ -1,7 +1,7 @@
 //! Persistence: serde model plus atomic load/save of `%APPDATA%\Notes\notes.json`.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -261,13 +261,15 @@ impl Store {
     }
 
     /// Write `notes.json.tmp`, fsync, keep the previous file as `.bak`, then rename into place.
+    /// The JSON is streamed through a buffer, so no whole-store byte vector is allocated.
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         fs::create_dir_all(dir)?;
         let main = dir.join(FILE);
         let tmp = dir.join("notes.json.tmp");
-        let mut file = File::create(&tmp)?;
-        file.write_all(&serde_json::to_vec_pretty(self).map_err(io::Error::other)?)?;
-        file.sync_all()?;
+        let mut file = BufWriter::new(File::create(&tmp)?);
+        serde_json::to_writer_pretty(&mut file, self).map_err(io::Error::other)?;
+        file.flush()?;
+        file.get_ref().sync_all()?;
         drop(file);
         if main.exists() {
             fs::copy(&main, dir.join("notes.json.bak"))?;

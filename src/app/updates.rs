@@ -84,14 +84,18 @@ impl NotesApp {
     }
 
     pub(super) fn update_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let hub = self.hub.read(cx);
-        let Status::Ready(u) = hub.update.clone() else {
-            return None;
+        // One card is enough: only the first window shows it. Check that (and readiness) before
+        // borrowing the texts, so other windows and a dismissed card copy nothing.
+        let (version, notes) = {
+            let hub = self.hub.read(cx);
+            if hub.update_later || !hub.is_first(self.data.id) {
+                return None;
+            }
+            let Status::Ready(u) = &hub.update else {
+                return None;
+            };
+            (u.version.clone(), u.notes.clone())
         };
-        // One card is enough: only the first window shows it.
-        if hub.update_later || !hub.is_first(self.data.id) {
-            return None;
-        }
         let t = self.theme();
         let button = |id: &'static str, text: &'static str| {
             div()
@@ -123,9 +127,9 @@ impl NotesApp {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Update ready \u{b7} v{}", u.version)),
+                    .child(format!("Update ready \u{b7} v{}", version)),
             )
-            .when(!u.notes.is_empty(), |d| {
+            .when(!notes.is_empty(), |d| {
                 d.child(
                     div()
                         .flex()
@@ -144,7 +148,7 @@ impl NotesApp {
                                 .overflow_y_scroll()
                                 .text_size(px(12.))
                                 .line_height(px(16.))
-                                .child(u.notes.clone()),
+                                .child(notes),
                         ),
                 )
             })
