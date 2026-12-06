@@ -122,6 +122,12 @@ pub struct NotesApp {
     editor: Entity<Editor>,
     focus: FocusHandle,
     fonts: Vec<&'static str>,
+    /// Derived from `data.appearance` and refreshed only when it changes, so a render does not
+    /// re-derive the theme/accent or re-allocate the font name each frame.
+    theme_cache: Theme,
+    ink_rgb: u32,
+    ink_color: Hsla,
+    font_shared: SharedString,
     font_menu: bool,
     menu_gen: usize,
     /// When the font menu last closed by clicking outside it (see `toggle_font_menu`).
@@ -180,9 +186,12 @@ impl NotesApp {
         look.theme = look.theme.min(theme::THEME_COUNT - 1);
         look.font_size = look.font_size.clamp(*SIZES.start(), *SIZES.end());
 
+        let theme_cache = theme::theme(data.appearance.theme);
+        let ink_rgb = theme::text_color(&theme_cache, data.appearance.color);
+        let font_shared = SharedString::from(data.appearance.font.clone());
         let note = data.notes[data.active].clone();
         let auto_list = hub.read(cx).store.settings.auto_list;
-        let bg = rgb(theme::theme(look.theme).bg).into();
+        let bg = rgb(theme_cache.bg).into();
         let editor = cx.new(|cx| Editor::new(&note, auto_list, bg, cx));
         let ws = data.geometry;
         let collapsed = ws.is_some_and(|w| w.collapsed);
@@ -214,18 +223,18 @@ impl NotesApp {
                 }
             }),
             cx.observe(&hub, |this, hub, cx| {
-                let (auto_list, dragging) = {
+                let (auto_list, dragging, drag_active) = {
                     let h = hub.read(cx);
                     let id = this.data.id;
                     let involved = h
                         .drag
                         .as_ref()
                         .is_some_and(|d| d.src == id || d.hover == Some(id));
-                    (h.store.settings.auto_list, involved)
+                    (h.store.settings.auto_list, involved, h.drag.is_none())
                 };
                 let bg = rgb(this.theme().bg).into();
                 this.editor.update(cx, |e, _| e.configure(auto_list, bg));
-                if dragging || this.drag_view || hub.read(cx).drag.is_none() {
+                if dragging || this.drag_view || drag_active {
                     this.drag_view = dragging;
                     cx.notify();
                 }
@@ -238,6 +247,10 @@ impl NotesApp {
             editor,
             focus: cx.focus_handle(),
             fonts,
+            theme_cache,
+            ink_rgb,
+            ink_color: rgb(ink_rgb).into(),
+            font_shared,
             font_menu: false,
             menu_gen: 0,
             menu_closed: Instant::now(),
@@ -494,6 +507,7 @@ impl NotesApp {
     /// Edit this window's look.
     fn change_appearance(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Appearance)) {
         f(&mut self.data.appearance);
+        self.refresh_look();
         let auto_list = self.hub.read(cx).store.settings.auto_list;
         let bg = rgb(self.theme().bg).into();
         self.editor.update(cx, |e, _| e.configure(auto_list, bg));
@@ -553,13 +567,22 @@ impl NotesApp {
         .detach();
     }
 
+    /// Recompute the cached look; call after `data.appearance` changes.
+    fn refresh_look(&mut self) {
+        let t = theme::theme(self.data.appearance.theme);
+        self.theme_cache = t;
+        self.ink_rgb = theme::text_color(&t, self.data.appearance.color);
+        self.ink_color = rgb(self.ink_rgb).into();
+        self.font_shared = SharedString::from(self.data.appearance.font.clone());
+    }
+
     fn theme(&self) -> Theme {
-        theme::theme(self.data.appearance.theme)
+        self.theme_cache
     }
 
     /// Text color of the note: the theme ink or the chosen accent.
     fn ink(&self) -> Hsla {
-        rgb(theme::text_color(&self.theme(), self.data.appearance.color)).into()
+        self.ink_color
     }
 
     fn icon_button(
@@ -763,7 +786,7 @@ impl NotesApp {
             .flex_1()
             .min_h_0()
             .w_full()
-            .font_family(s.font.clone())
+            .font_family(self.font_shared.clone())
             .text_size(px(s.font_size as f32))
             .line_height(px((s.font_size as f32 * 1.5).round()))
             .text_color(self.ink())
@@ -819,24 +842,31 @@ impl NotesApp {
 impl Render for NotesApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme();
-        let pane = if self.settings_open {
-            self.settings_pane(window, cx)
-                .with_animation(
-                    ("pane", self.pane_gen),
-                    Animation::new(Duration::from_millis(160)).with_easing(ease_out),
-                    |el, t| el.opacity(t).mt(px(8. * (1. - t))),
-                )
-                .into_any_element()
+        // A collapsed window drops the pane below, so do not build it at all.
+        let pane: Option<AnyElement> = if self.body_hidden {
+            None
+        } else if self.settings_open {
+            Some(
+                self.settings_pane(window, cx)
+                    .with_animation(
+                        ("pane", self.pane_gen),
+                        Animation::new(Duration::from_millis(160)).with_easing(ease_out),
+                        |el, t| el.opacity(t).mt(px(8. * (1. - t))),
+                    )
+                    .into_any_element(),
+            )
         } else if self.pane_gen > 0 {
-            self.note_pane()
-                .with_animation(
-                    ("pane", self.pane_gen),
-                    Animation::new(Duration::from_millis(100)).with_easing(ease_out),
-                    |el, t| el.opacity(0.3 + 0.7 * t),
-                )
-                .into_any_element()
+            Some(
+                self.note_pane()
+                    .with_animation(
+                        ("pane", self.pane_gen),
+                        Animation::new(Duration::from_millis(100)).with_easing(ease_out),
+                        |el, t| el.opacity(0.3 + 0.7 * t),
+                    )
+                    .into_any_element(),
+            )
         } else {
-            self.note_pane().into_any_element()
+            Some(self.note_pane().into_any_element())
         };
 
         // Time-driven visuals: all of these are plain functions of elapsed time, and a frame is
@@ -884,7 +914,6 @@ impl Render for NotesApp {
         if busy {
             window.request_animation_frame();
         }
-        let accent = theme::text_color(&t, self.data.appearance.color);
         let ghost_chip = ghost.map(|(idx, cursor, at)| {
             let scale = window.scale_factor();
             let o = window.bounds().origin;
@@ -930,7 +959,7 @@ impl Render for NotesApp {
             .on_action(cx.listener(|this, _: &Quit, _, cx| this.quit(cx)))
             .size_full()
             .overflow_hidden()
-            .bg(rgb(theme::mix(t.bg, accent, 0.07 * glow)))
+            .bg(rgb(theme::mix(t.bg, self.ink_rgb, 0.07 * glow)))
             .border_1()
             .border_color(rgb(t.border))
             .child(
@@ -941,7 +970,7 @@ impl Render for NotesApp {
                     .opacity(opacity)
                     .mt(px(slide))
                     .child(self.titlebar(cx))
-                    .when(!self.body_hidden, |d| d.child(pane))
+                    .children(pane)
                     .children(self.update_card(cx))
                     .children(self.toast(cx)),
             )
@@ -955,7 +984,7 @@ impl Render for NotesApp {
                         .left_0()
                         .size_full()
                         .border_2()
-                        .border_color(Hsla::from(rgb(accent)).opacity(0.9 * glow)),
+                        .border_color(self.ink_color.opacity(0.9 * glow)),
                 )
             })
             .children(ghost_chip)

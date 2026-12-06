@@ -24,7 +24,11 @@ fn main() {
         return;
     }
     let dir = dev_dir.unwrap_or_else(store::default_dir);
-    let store = Store::load(&dir);
+    // Load off the main thread so the disk read overlaps platform setup and font registration.
+    let load = {
+        let dir = dir.clone();
+        std::thread::spawn(move || Store::load(&dir))
+    };
     Application::new()
         .with_assets(Assets)
         .run(move |cx: &mut gpui::App| {
@@ -38,6 +42,8 @@ fn main() {
                 KeyBinding::new("secondary-,", ToggleSettings, None),
                 KeyBinding::new("escape", CloseSettings, None),
             ]);
+            // If the loader thread failed, loading here keeps the same behaviour (and data).
+            let store = load.join().unwrap_or_else(|_| Store::load(&dir));
             let windows = store.windows.clone();
             let hub = cx.new(|_| Hub::new(dir, store));
             // Every saved window comes back, in saved order (the first shows the update card).

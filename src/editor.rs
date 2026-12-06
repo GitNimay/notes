@@ -273,6 +273,9 @@ impl Layout {
 
     /// Highlight rectangles for `sel`, in content coordinates.
     fn selection_rects(&self, sel: &Range<usize>) -> Vec<Bounds<Pixels>> {
+        if sel.is_empty() {
+            return Vec::new();
+        }
         let lh = self.line_height;
         let width = self.bounds.size.width;
         let (mut out, mut y0, mut start) = (Vec::new(), px(0.), 0);
@@ -529,16 +532,9 @@ impl Editor {
 
     /// Move a caret that would rest inside a checkbox marker (invisible text) to its edge.
     fn skip_marker(&self, i: usize, forward: bool) -> usize {
-        doc::checkboxes(&self.doc.text)
-            .iter()
-            .find(|c| c.marker < i && i < c.marker + MARKER_LEN)
-            .map_or(i, |c| {
-                if forward {
-                    c.marker + MARKER_LEN
-                } else {
-                    c.marker
-                }
-            })
+        doc::marker_containing(&self.doc.text, i).map_or(i, |marker| {
+            if forward { marker + MARKER_LEN } else { marker }
+        })
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
@@ -639,11 +635,7 @@ impl Editor {
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
         // Right after a checkbox marker: remove the whole marker, not one invisible byte.
         let c = self.cursor();
-        if self.sel.is_empty()
-            && doc::checkboxes(&self.doc.text)
-                .iter()
-                .any(|b| b.marker + MARKER_LEN == c)
-        {
+        if self.sel.is_empty() && doc::marker_ends_at(&self.doc.text, c) {
             return self.edit(c - MARKER_LEN..c, "", false, false, cx);
         }
         self.delete_to(doc::prev_char(&self.doc.text, self.cursor()), cx);
@@ -837,10 +829,15 @@ impl Editor {
     /// colors (`tinted`, ascending: hidden checkbox markers and dimmed done items).
     fn runs(&self, font: &Font, color: Hsla, tinted: &[(Range<usize>, Hsla)]) -> Vec<TextRun> {
         let text_len = self.doc.text.len();
-        let mut cuts = vec![0, text_len];
-        for r in self
-            .doc
-            .bold
+        let bold = &self.doc.bold;
+        let mut cap = 2 + bold.len() * 2 + tinted.len() * 2;
+        if self.marked.is_some() {
+            cap += 2;
+        }
+        let mut cuts = Vec::with_capacity(cap);
+        cuts.push(0);
+        cuts.push(text_len);
+        for r in bold
             .iter()
             .chain(&self.marked)
             .chain(tinted.iter().map(|t| &t.0))
@@ -853,9 +850,17 @@ impl Editor {
             weight: FontWeight::BOLD,
             ..font.clone()
         };
+        // Bold ranges are sorted, so a single forward cursor replaces an O(runs x bold) scan.
+        let mut bold_ix = 0;
         cuts.windows(2)
             .map(|w| {
                 let span = w[0]..w[1];
+                while bold_ix < bold.len() && bold[bold_ix].end <= span.start {
+                    bold_ix += 1;
+                }
+                let is_bold = bold
+                    .get(bold_ix)
+                    .is_some_and(|b| b.start <= span.start && b.end >= span.end);
                 let marked = self
                     .marked
                     .as_ref()
@@ -867,7 +872,7 @@ impl Editor {
                     .map_or(color, |t| t.1);
                 TextRun {
                     len: span.len(),
-                    font: if self.doc.is_bold(&span) {
+                    font: if is_bold {
                         bold_font.clone()
                     } else {
                         font.clone()
@@ -1135,7 +1140,18 @@ impl Element for EditorElement {
             })
             .filter(|(r, _)| !r.is_empty())
             .collect();
-        let animating = editor.anims.iter().any(|a| a.look(now).is_some());
+        // One pass over the animations instead of evaluating each look twice.
+        let (mut animating, mut finished) = (false, false);
+        for a in &editor.anims {
+            if a.look(now).is_some() {
+                animating = true;
+            } else {
+                finished = true;
+            }
+            if animating && finished {
+                break;
+            }
+        }
         let (text, runs) = if empty {
             let text = SharedString::from("Write something…");
             let dim = TextRun {
@@ -1150,11 +1166,16 @@ impl Element for EditorElement {
         } else {
             // Shape every (hidden) marker as `[ ] `: `x` is wider than a space in proportional
             // fonts, so ticking would nudge the item text. Same byte length, so offsets hold.
-            let mut shaped = editor.doc.text.clone().into_bytes();
-            for c in cbs.iter().filter(|c| c.done) {
-                shaped[c.marker + 1] = b' ';
-            }
-            let text = SharedString::from(String::from_utf8(shaped).unwrap_or_default());
+            let text = if cbs.iter().any(|c| c.done) {
+                let mut shaped = editor.doc.text.clone().into_bytes();
+                for c in cbs.iter().filter(|c| c.done) {
+                    shaped[c.marker + 1] = b' ';
+                }
+                SharedString::from(String::from_utf8(shaped).unwrap_or_default())
+            } else {
+                // Nothing to rewrite: build the shared string in one copy.
+                SharedString::new(editor.doc.text.as_str())
+            };
             (text, editor.runs(&style.font(), style.color, &tinted))
         };
         // ponytail: re-shapes every frame; cache by (text, runs, width) if notes get large.
@@ -1236,7 +1257,6 @@ impl Element for EditorElement {
             strikes,
             animating,
         };
-        let finished = editor.anims.iter().any(|a| a.look(now).is_none());
         if scroll != editor.scroll || reveal || finished {
             self.editor.update(cx, |e, _| {
                 e.scroll = scroll;

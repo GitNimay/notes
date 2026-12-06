@@ -94,16 +94,20 @@ impl Doc {
     }
 
     pub fn is_bold(&self, range: &Range<usize>) -> bool {
-        !range.is_empty()
-            && self
-                .bold
-                .iter()
-                .any(|b| b.start <= range.start && b.end >= range.end)
+        if range.is_empty() {
+            return false;
+        }
+        // Ranges are sorted and non-touching, so only the last one starting at or
+        // before `range.start` can cover it.
+        let i = self.bold.partition_point(|b| b.start <= range.start);
+        i > 0 && self.bold[i - 1].end >= range.end
     }
 
     /// Whether the character just before `pos` is bold (typing continues the style).
     pub fn bold_before(&self, pos: usize) -> bool {
-        self.bold.iter().any(|b| b.start < pos && b.end >= pos)
+        // Only the last range starting before `pos` can contain it.
+        let i = self.bold.partition_point(|b| b.start < pos);
+        i > 0 && self.bold[i - 1].end >= pos
     }
 
     /// Decide what Enter does with the caret at `cursor`.
@@ -294,6 +298,22 @@ pub fn checkboxes(text: &str) -> Vec<Checkbox> {
     out
 }
 
+/// Start of the checkbox marker that strictly contains byte `i`, without scanning
+/// or allocating the whole document.
+pub fn marker_containing(text: &str, i: usize) -> Option<usize> {
+    let line = line_range(text, i);
+    let (indent, kind, len) = classify(&text[line.clone()]);
+    let marker = line.start + indent;
+    (matches!(kind, Kind::Check(_)) && marker < i && i < marker + len).then_some(marker)
+}
+
+/// Whether a checkbox marker ends exactly at byte `i` (the caret just after it).
+pub fn marker_ends_at(text: &str, i: usize) -> bool {
+    let line = line_range(text, i);
+    let (indent, kind, len) = classify(&text[line.clone()]);
+    matches!(kind, Kind::Check(_)) && line.start + indent + len == i
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Empty,
@@ -343,14 +363,17 @@ fn map_pos(edits: &[Edit], p: usize) -> usize {
 fn normalize(v: &mut Vec<Range<usize>>) {
     v.retain(|r| r.start < r.end);
     v.sort_by_key(|r| r.start);
-    let mut out: Vec<Range<usize>> = Vec::with_capacity(v.len());
-    for r in v.drain(..) {
-        match out.last_mut() {
-            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
-            _ => out.push(r),
+    // Merge in place: `w` is the number of kept ranges.
+    let mut w = 0;
+    for i in 0..v.len() {
+        if w > 0 && v[i].start <= v[w - 1].end {
+            v[w - 1].end = v[w - 1].end.max(v[i].end);
+        } else {
+            v.swap(w, i);
+            w += 1;
         }
     }
-    *v = out;
+    v.truncate(w);
 }
 
 /// Remove `cut` from every range.
@@ -371,6 +394,10 @@ fn shift_out(bold: &[Range<usize>], cut: &Range<usize>) -> Vec<Range<usize>> {
 /// Move ranges for "delete `del`, then insert `ins` bytes at `del.start`".
 /// Inserted text is never covered here; the caller adds it if it is bold.
 fn shift(bold: &[Range<usize>], del: &Range<usize>, ins: usize) -> Vec<Range<usize>> {
+    // No styled ranges means nothing to move; skip the allocation entirely.
+    if bold.is_empty() {
+        return Vec::new();
+    }
     let a = del.start;
     let cut = del.end - del.start;
     let map = |p: usize| {
@@ -695,6 +722,23 @@ mod tests {
         d.undo(0..0);
         assert_eq!(d.text, "[ ] a\n[x] b\n[ ] c");
         assert!(d.toggle_done(0..0, 0..0).len() == 1);
+    }
+
+    #[test]
+    fn marker_helpers_match_checkbox_scan() {
+        let t = "x\n [x] hi\n[ ] yo\n[ ] ";
+        for i in 0..=t.len() {
+            if !t.is_char_boundary(i) {
+                continue;
+            }
+            let containing = checkboxes(t)
+                .iter()
+                .find(|c| c.marker < i && i < c.marker + MARKER_LEN)
+                .map(|c| c.marker);
+            assert_eq!(marker_containing(t, i), containing, "containing at {i}");
+            let ends = checkboxes(t).iter().any(|c| c.marker + MARKER_LEN == i);
+            assert_eq!(marker_ends_at(t, i), ends, "ends at {i}");
+        }
     }
 
     #[test]

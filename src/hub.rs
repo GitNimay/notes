@@ -215,8 +215,10 @@ impl Hub {
     }
 }
 
-fn dist((ax, ay): (i32, i32), (bx, by): (i32, i32)) -> f32 {
-    (((ax - bx) as f32).powi(2) + ((ay - by) as f32).powi(2)).sqrt()
+/// Squared distance; comparing against a squared threshold avoids a `sqrt` per tick.
+fn dist2((ax, ay): (i32, i32), (bx, by): (i32, i32)) -> f32 {
+    let (dx, dy) = ((ax - bx) as f32, (ay - by) as f32);
+    dx * dx + dy * dy
 }
 
 /// The whole press -> ghost -> tear-off -> follow -> drop sequence. Hub borrows are short and
@@ -237,7 +239,8 @@ async fn run_drag(hub: &WeakEntity<Hub>, cx: &mut AsyncApp) -> Option<()> {
                 .ok();
             return Some(());
         }
-        if dist(p, start) > DRAG_START * scale {
+        let threshold = DRAG_START * scale;
+        if dist2(p, start) > threshold * threshold {
             break;
         }
         hub.update(cx, |h, cx| h.set_drag(cx, |d| d.cursor = p))

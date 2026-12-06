@@ -1,5 +1,7 @@
 //! Note themes (window colors) and text accent colors.
 
+use std::sync::LazyLock;
+
 /// (name, background, is_light)
 const THEMES: [(&str, u32, bool); 11] = [
     ("OLED", 0x000000, false),
@@ -48,7 +50,7 @@ pub struct Theme {
     pub is_light: bool,
 }
 
-pub fn theme(index: usize) -> Theme {
+fn build_theme(index: usize) -> Theme {
     let (_, bg, is_light) = THEMES[index.min(THEME_COUNT - 1)];
     let ink = if is_light { INK_LIGHT } else { INK_DARK };
     if bg == 0 {
@@ -72,6 +74,14 @@ pub fn theme(index: usize) -> Theme {
         faint: mix(bg, ink, 0.25),
         is_light,
     }
+}
+
+/// Every theme is a pure function of its index, so derive the blends once.
+static THEME_CACHE: LazyLock<[Theme; THEME_COUNT]> =
+    LazyLock::new(|| std::array::from_fn(build_theme));
+
+pub fn theme(index: usize) -> Theme {
+    THEME_CACHE[index.min(THEME_COUNT - 1)]
 }
 
 /// The text color for `index` on `theme`: Auto is the ink, accents pick the matching variant.
