@@ -1,23 +1,45 @@
 name: ci
+# PR: fmt + clippy/test. Push to main: the same, plus a release build in parallel and,
+# when everything passes, a GitHub Release (next patch after the latest tag, or the
+# Cargo.toml version if that is higher). The app's updater picks it up from there.
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
   pull_request:
     branches: [main]
 permissions:
   contents: read
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # PRs: newest push wins. main: runs queue, so every release gets its own version.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  check:
-    runs-on: windows-latest
+  fmt:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          components: rustfmt, clippy
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  check:
+    runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'   # no PDBs: smaller cache, faster link
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-bin: 'false'
       - name: Locate fxc.exe for gpui
         shell: pwsh
         run: |
@@ -25,7 +47,80 @@ jobs:
                  Where-Object FullName -match '\\x64\\fxc\.exe$' | Sort-Object FullName | Select-Object -Last 1
           if (-not $fxc) { throw 'fxc.exe not found' }
           "GPUI_FXC_PATH=$($fxc.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-      - run: cargo fmt --all -- --check
+          "GPUI_FXC_PATH=$($fxc.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+
+  build:
+    if: github.event_name == 'push'
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: 'false'
+      # After the cache step on purpose: stamping Cargo.lock must not change the cache key.
+      - name: Pick and stamp version
+        id: version
+        shell: pwsh
+        run: |
+          $own = [version](Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
+          $tags = git ls-remote --tags --refs origin 'v*' | ForEach-Object { if ($_ -match 'refs/tags/v(\d+\.\d+\.\d+)$') { [version]$Matches[1] } }
+          $latest = $tags | Sort-Object | Select-Object -Last 1
+          $v = if (-not $latest -or $own -gt $latest) { $own } else { [version]::new($latest.Major, $latest.Minor, $latest.Build + 1) }
+          $toml = [regex]::new('(?m)^version = ".*?"').Replace((Get-Content -Raw Cargo.toml), "version = `"$v`"", 1)
+          $lock = [regex]::new('(?m)(^name = "notes"\r?\nversion = )".*?"').Replace((Get-Content -Raw Cargo.lock), "`$1`"$v`"", 1)
+          [IO.File]::WriteAllText("$PWD\Cargo.toml", $toml)
+          [IO.File]::WriteAllText("$PWD\Cargo.lock", $lock)
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "VERSION=$v" >> $env:GITHUB_ENV
+          "Releasing v$v"
+      - name: Locate fxc.exe for gpui
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter fxc.exe -ErrorAction SilentlyContinue |
+                 Where-Object FullName -match '\\x64\\fxc\.exe$' | Sort-Object FullName | Select-Object -Last 1
+          if (-not $fxc) { throw 'fxc.exe not found' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "GPUI_FXC_PATH=$($fxc.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - run: cargo build --release --locked
+      - name: Installer, portable zip, checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$env:VERSION" installer\notes.iss
+          if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }
+          Compress-Archive -Path target\release\notes.exe, README.md -DestinationPath "dist\Notes-$env:VERSION-portable.zip" -Force
+          Get-ChildItem dist -File -Filter 'Notes-*' | ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Set-Content -Encoding ascii dist\SHA256SUMS.txt
+          Get-Content dist\SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          retention-days: 3
+
+  publish:
+    needs: [fmt, check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          tag_name: v${{ needs.build.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          files: |
+            dist/Notes-Setup-*.exe
+            dist/Notes-*-portable.zip
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
+          fail_on_unmatched_files: true

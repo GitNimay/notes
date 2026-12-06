@@ -1,4 +1,4 @@
-//! Update checks (startup + every 6 h), the "Update ready" card and the restart hand-off.
+//! Update checks (startup + hourly), the "Update ready" card and the restart hand-off.
 
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use crate::update::{self, Status};
 use crate::win;
 
 const FIRST_CHECK: Duration = Duration::from_secs(5);
-const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Height of the delete toast, so the card can sit above it.
 const TOAST_CLEARANCE: f32 = 44.;
 

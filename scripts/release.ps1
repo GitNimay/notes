@@ -21,7 +21,6 @@ if ($LASTEXITCODE) { throw 'cargo update failed' }
 git add Cargo.toml Cargo.lock
 git commit -m "Release $tag"
 if ($LASTEXITCODE) { throw 'commit failed' }
-git tag -a $tag -m "Notes $tag"
-git push -q origin HEAD $tag   # -q: PS 5.1 treats git's stderr progress as an error
+git push -q origin HEAD   # -q: PS 5.1 treats git's stderr progress as an error
 if ($LASTEXITCODE) { throw 'push failed' }
-Write-Host "Pushed $tag. Watch: gh run watch"
+Write-Host "Pushed. CI publishes $tag when green. Watch: gh run watch"
