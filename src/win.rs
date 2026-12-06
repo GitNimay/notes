@@ -10,9 +10,10 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GW_HWNDNEXT, GetCursorPos, GetTopWindow, GetWindow, GetWindowRect, HWND_NOTOPMOST,
-    HWND_TOP, HWND_TOPMOST, IsIconic, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    FindWindowW, GW_HWNDNEXT, GWL_STYLE, GetCursorPos, GetTopWindow, GetWindow, GetWindowLongPtrW,
+    GetWindowRect, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic, SW_RESTORE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, WS_MAXIMIZEBOX,
 };
 use windows::core::w;
 
@@ -55,6 +56,22 @@ pub fn set_topmost_hwnd(hwnd: isize, on: bool) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         )
     };
+}
+
+/// Drop the maximize box so caption double-clicks never maximize. (Win+Up / snap-to-top still can;
+/// blocking those needs a WndProc hook on WM_GETMINMAXINFO + SC_MAXIMIZE.)
+/// gpui only swallows the double-clicks its own click counter agrees with; the rest reach
+/// DefWindowProc, which maximizes any window that has WS_MAXIMIZEBOX.
+pub fn no_maximize(hwnd: isize) {
+    // SAFETY: hwnd is a live window; only one style bit is cleared.
+    unsafe {
+        let style = GetWindowLongPtrW(handle(hwnd), GWL_STYLE);
+        SetWindowLongPtrW(
+            handle(hwnd),
+            GWL_STYLE,
+            style & !(WS_MAXIMIZEBOX.0 as isize),
+        );
+    }
 }
 
 /// Cursor position in physical screen pixels.
