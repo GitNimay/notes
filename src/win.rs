@@ -58,7 +58,8 @@ pub fn set_topmost_hwnd(hwnd: isize, on: bool) {
     };
 }
 
-/// Drop the maximize box so caption double-clicks, Win+Up and snap-to-top never maximize.
+/// Drop the maximize box so caption double-clicks never maximize. (Win+Up / snap-to-top still can;
+/// blocking those needs a WndProc hook on WM_GETMINMAXINFO + SC_MAXIMIZE.)
 /// gpui only swallows the double-clicks its own click counter agrees with; the rest reach
 /// DefWindowProc, which maximizes any window that has WS_MAXIMIZEBOX.
 pub fn no_maximize(hwnd: isize) {
