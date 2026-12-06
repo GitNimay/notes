@@ -34,8 +34,10 @@ actions!(
 );
 
 pub const TITLEBAR_H: f32 = 36.;
-/// Titlebar plus the 1px window border above and below.
-pub const COLLAPSED_H: f32 = TITLEBAR_H + 2.;
+/// The slimmer titlebar of a collapsed note.
+const COLLAPSED_BAR_H: f32 = 30.;
+/// Collapsed titlebar plus the 1px window border above and below.
+pub const COLLAPSED_H: f32 = COLLAPSED_BAR_H + 2.;
 pub const MIN_W: f32 = 260.;
 /// Minimum height while expanded. The OS-level minimum is only `COLLAPSED_H`, because it also
 /// applies to programmatic resizes and would otherwise block collapsing.
@@ -587,6 +589,13 @@ impl NotesApp {
         let dim: Hsla = rgb(t.dim).into();
         let hover_only =
             |el: Stateful<gpui::Div>| el.opacity(0.).group_hover("titlebar", |s| s.opacity(1.));
+        // Collapsed, the bar is just the note's first line; every control waits for hover.
+        let collapsed = self.collapsed;
+        let bar_h = if collapsed {
+            COLLAPSED_BAR_H
+        } else {
+            TITLEBAR_H
+        };
         let id = self.data.id;
         // (dot index, phase, press time) while one of this window's dots is being dragged.
         let press = self
@@ -617,7 +626,7 @@ impl NotesApp {
             }
         };
         let gap = |g: usize| {
-            div().flex_none().h(px(TITLEBAR_H)).with_animation(
+            div().flex_none().h(px(bar_h)).with_animation(
                 ("gap", g),
                 Animation::new(Duration::from_millis(120)).with_easing(ease_out),
                 |el, t| el.w(px(DOT_SLOT * (1. - t))),
@@ -641,7 +650,7 @@ impl NotesApp {
                 div()
                     .id(("dot", i))
                     .w(px(DOT_SLOT))
-                    .h(px(TITLEBAR_H))
+                    .h(px(bar_h))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -670,16 +679,37 @@ impl NotesApp {
         }
         let full = notes >= MAX_NOTES;
 
+        let preview = collapsed.then(|| {
+            let text = self.data.notes[active]
+                .text
+                .lines()
+                .find(|l| !l.trim().is_empty());
+            div()
+                .pl(px(12.))
+                .text_size(px(13.))
+                .font_family(self.data.appearance.font.clone())
+                .text_color(dim)
+                .truncate()
+                .child(text.unwrap_or("").trim().to_string())
+        });
+        let controls = div().flex().items_center().pr(px(6.)).when(collapsed, |d| {
+            d.opacity(0.).group_hover("titlebar", |s| s.opacity(1.))
+        });
+
         div()
             .group("titlebar")
-            .h(px(TITLEBAR_H))
+            .h(px(bar_h))
             .flex_none()
             .flex()
             .items_center()
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .h_full()
+                    .flex()
+                    .items_center()
+                    .children(preview)
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(
                         MouseButton::Left,
@@ -693,10 +723,7 @@ impl NotesApp {
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .pr(px(6.))
+                controls
                     .child(
                         hover_only(Self::icon_button("trash", "icons/trash.svg", dim, t.tint))
                             .on_click(cx.listener(|this, _, window, cx| {

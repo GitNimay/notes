@@ -383,7 +383,15 @@ async fn merge(
 /// Logical bounds for window `index` of the store: saved geometry kept on its display, else a
 /// cascade from the primary display's top-right.
 fn initial_bounds(geometry: Option<WinState>, index: usize, cx: &App) -> Bounds<Pixels> {
-    let (w, h) = geometry.map_or(DEFAULT_SIZE, |ws| (ws.w.max(MIN_W), ws.h.max(COLLAPSED_H)));
+    let (w, h) = geometry.map_or(DEFAULT_SIZE, |ws| {
+        // Collapsed windows always reopen at the current collapsed height (it shrank in v0.4.1).
+        let h = if ws.collapsed {
+            COLLAPSED_H
+        } else {
+            ws.h.max(COLLAPSED_H)
+        };
+        (ws.w.max(MIN_W), h)
+    });
     let window_size = size(px(w), px(h));
     if let Some(ws) = geometry {
         let grab = point(px(ws.x + 40.), px(ws.y + 15.));
@@ -472,7 +480,11 @@ pub fn open_note_window(
                     }
                 }
             }
-            win::hwnd(window)
+            let hwnd = win::hwnd(window);
+            if let Some(h) = hwnd {
+                win::no_maximize(h);
+            }
+            hwnd
         })
         .ok()??;
     hub.update(cx, |h, _| h.wins.push(WinRef { id, handle, hwnd }));
